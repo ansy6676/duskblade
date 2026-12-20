@@ -1,0 +1,16 @@
+{
+  "id": "./",
+  "name": "暮刃 · DUSKBLADE",
+  "short_name": "暮刃",
+  "description": "像素风生存动作游戏",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#100e20",
+  "theme_color": "#100e20",
+  "icons": [
+    { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
