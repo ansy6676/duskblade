@@ -2081,9 +2081,62 @@ body {
 // DOM 引用、数学/绘图工具、图标注入、全局画面变量与尺寸计算
 'use strict';
 
+// The world keeps its original pixel grid. Only portraits use the finer display grid.
+// At each face, move its background rectangle to the output, then leave that part
+// of the world transparent so subsequent weapons and effects still cover the face.
+const portraitLayers = new WeakMap();
+function portraitScene(canvas,w,h){
+  let layer=portraitLayers.get(canvas);
+  if(!layer){
+    const scene=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+    const out=canvas.getContext('2d',{alpha:false});
+    layer={scene,out,scale:1};
+    portraitLayers.set(canvas,layer);
+    portraitLayers.set(scene,layer);
+  }
+  const {scene,out}=layer;
+  const scale=Math.max(1,Math.min(3,Math.ceil(innerHeight*(devicePixelRatio||1)/h),
+    Math.floor(Math.sqrt(2400000/(w*h)))));
+  if(scene.canvas.width!==w||scene.canvas.height!==h){
+    scene.canvas.width=w;scene.canvas.height=h;
+    scene.imageSmoothingEnabled=false;
+  }
+  if(canvas.width!==w*scale||canvas.height!==h*scale){
+    canvas.width=w*scale;canvas.height=h*scale;
+  }
+  layer.scale=scale;
+  out.imageSmoothingEnabled=false;
+  return scene;
+}
+function portraitBlit(scene,image,x,y,size){
+  const layer=portraitLayers.get(scene);
+  if(!layer||layer.scale===1){scene.drawImage(image,x,y,size,size);return}
+  const {out,scale:k}=layer,src=scene.canvas;
+  const {a,b,c,d,e,f}=scene.getTransform();
+  const X=a*x+c*y+e,Y=b*x+d*y+f;
+  const left=Math.max(0,Math.floor(X+size*(Math.min(0,a)+Math.min(0,c)))-1);
+  const top=Math.max(0,Math.floor(Y+size*(Math.min(0,b)+Math.min(0,d)))-1);
+  const w=Math.min(src.width,Math.ceil(X+size*(Math.max(0,a)+Math.max(0,c)))+1)-left;
+  const h=Math.min(src.height,Math.ceil(Y+size*(Math.max(0,b)+Math.max(0,d)))+1)-top;
+  if(w<=0||h<=0)return;
+  out.drawImage(src,left,top,w,h,left*k,top*k,w*k,h*k);
+  scene.save();scene.resetTransform();scene.clearRect(left,top,w,h);scene.restore();
+  out.save();
+  out.setTransform(k*a,k*b,k*c,k*d,k*e,k*f);
+  out.globalAlpha=scene.globalAlpha;
+  out.globalCompositeOperation=scene.globalCompositeOperation;
+  out.imageSmoothingEnabled=true;
+  out.imageSmoothingQuality='medium';
+  out.drawImage(image,x,y,size,size);
+  out.restore();
+}
+function finishPortraitScene(scene){
+  const {out}=portraitLayers.get(scene);
+  out.drawImage(scene.canvas,0,0,out.canvas.width,out.canvas.height);
+}
 const $ = (id) => document.getElementById(id),
   view = $('view'),
-  g = view.getContext('2d', { alpha: false, willReadFrequently: true });
+  g = portraitScene(view,1,1);
 const TAU = Math.PI * 2,
   { sin, cos, abs, min, max, floor, round, hypot, atan2, random } = Math;
 const rng = (seed) => () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
@@ -2151,8 +2204,7 @@ function size() {
     state === 'menu' || state === 'team' || state === 'book' ? (portrait ? 460 : 360) : portrait ? 500 : 320;
   H = portrait && state !== 'menu' && state !== 'book' ? max(h, round((274 * innerHeight) / innerWidth)) : h;
   W = round((innerWidth / innerHeight) * H);
-  view.width = W;
-  view.height = H;
+  portraitScene(view,W,H);
   g.imageSmoothingEnabled = false;
   if (state === 'menu' || state === 'team' || state === 'book') landscape();
   else if (p && state !== 'play') render();
@@ -2257,7 +2309,7 @@ function landscape() {
   shade.addColorStop(1, portrait ? '#0e091ee6' : '#180d2400');
   box(0, 0, w, h, shade);
   bg = surface(w, h);
-  bg.getContext('2d').drawImage(view, 0, 0);
+  bg.getContext('2d').drawImage(g.canvas, 0, 0);
 }
     </script>
 <script>
@@ -2539,16 +2591,17 @@ const instrumentCache = new Map(),
   faceCache = new Map();
 function faceAt(m, x, y, size, tilt = 0, rage = false) {
   if (!m.image.naturalWidth) return;
-  const key = m.id + ':' + size + (rage ? ':rage' : '');
+  const pixelsWide=Math.min(m.image.naturalWidth,size*portraitLayers.get(g).scale);
+  const key = m.id + ':' + pixelsWide + (rage ? ':rage' : '');
   let pic = faceCache.get(key);
   if (!pic) {
-    pic = surface(size, size);
+    pic = surface(pixelsWide, pixelsWide);
     const ctx = pic.getContext('2d');
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(m.image, 0, 0, size, size);
+    ctx.drawImage(m.image, 0, 0, pixelsWide, pixelsWide);
     if (rage) {
-      const pixels = ctx.getImageData(0,0,size,size), rgba = pixels.data;
+      const pixels = ctx.getImageData(0,0,pixelsWide,pixelsWide), rgba = pixels.data;
       for(let i=0;i<rgba.length;i+=4){
         if(!rgba[i+3]) continue;
         const lightness = (rgba[i]+rgba[i+1]+rgba[i+2])/765;
@@ -2563,7 +2616,7 @@ function faceAt(m, x, y, size, tilt = 0, rage = false) {
   g.save();
   g.translate(round(x), round(y));
   g.rotate(tilt);
-  g.drawImage(pic, -round(size / 2), -round(size / 2));
+  portraitBlit(g,pic,-round(size/2),-round(size/2),size);
   g.restore();
 }
 // The neck starts at the grip. The broad end always lines up with the leading edge of the sweep.
@@ -3785,6 +3838,7 @@ function titleFrame(t) {
     box(u, v, i % 4 ? 1 : 2, i % 4 ? 1 : 2, i % 3 ? '#ffb563' : '#ff86a5');
   }
   g.globalAlpha = 1;
+  finishPortraitScene(g);
 }
     </script>
 <script>
@@ -7645,8 +7699,9 @@ function entranceHead(m, back) {
   const key = m.id + (back ? '-back' : '-front');
   if (entranceHeads.has(key)) return entranceHeads.get(key);
   if (!m.image.naturalWidth) return null;
-  const image = surface(80,80);
+  const image = surface(320,320);
   const ctx = image.getContext('2d');
+  ctx.scale(4,4);
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(m.image,0,0,80,80);
   if (back) {
@@ -7734,10 +7789,7 @@ function drawEntrance(scene) {
   const side = reverse ? -1 : 1;
   const aspect = innerWidth/innerHeight;
   const h = aspect < 1 ? 420 : 288, w = max(1,round(h*aspect));
-  if (canvas.width!==w || canvas.height!==h) {
-    canvas.width=w; canvas.height=h;
-  }
-  const c=canvas.getContext('2d');
+  const c=portraitScene(canvas,w,h);
   c.imageSmoothingEnabled=false;
   const rect=(x,y,width,height,color)=>{
     c.fillStyle=color;
@@ -7837,7 +7889,7 @@ function drawEntrance(scene) {
     c.translate(round(at.x),round(at.y-s*(.72+bob)));
     c.scale(s/64,s/64);
     if (head) {
-      c.drawImage(head,-49,-49,98,98);
+      portraitBlit(c,head,-49,-49,98);
       if (!back && m===foe.artist && foe.rage) {
         oval(0,2,29,28,'#f6305d45');
       }
@@ -7880,6 +7932,7 @@ function drawEntrance(scene) {
     c.globalAlpha=1;
   }
   if (!reduced && t>.92) rect(0,0,w,h,'rgba(12,9,26,'+clamp((t-.92)/.08,0,1)+')');
+  finishPortraitScene(c);
 }
     </script>
 <script>
@@ -11643,6 +11696,7 @@ function render(frozen = false) {
     line(6, 0, 0, 5, pink, 2);
     g.restore();
   }
+  finishPortraitScene(g);
 }
     </script>
 <script>
@@ -12448,7 +12502,7 @@ function drawSunrise(c, hero, school, t, reduced) {
     c.scale(1-.36*turn,1);
     c.rotate(-look*.31+(walking ? .065*sin(stride*Math.PI):0));
     c.globalAlpha=1-vanish;
-    c.drawImage(head,-size/2,-size/2,size,size);
+    portraitBlit(c,head,-size/2,-size/2,size);
     c.restore();
   }
   if(charge>0){
@@ -12532,7 +12586,6 @@ function afterShow(){
   screen.innerHTML='<small>跳过　›</small>';
   screen.prepend(canvas);
   document.body.append(screen);
-  const c=canvas.getContext('2d');
   const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
   const hero=p.member, school=p.stage;
   let t=0,last=performance.now(),frameId,beat=-1;
@@ -12576,7 +12629,7 @@ function afterShow(){
     if(t>=7.65||state!=='end'){end();return}
     const h=innerWidth<innerHeight?460:300;
     const w=max(1,round(innerWidth/innerHeight*h));
-    if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}
+    const c=portraitScene(canvas,w,h);
     const cue=t<1.12?0:t<3.82?1:t<4.93?2:t<6.08?3:4;
     if(cue!==beat){
       beat=cue;
@@ -12587,6 +12640,7 @@ function afterShow(){
     }
     const shot=reduced?[.8,2.63,4.85,5.56,6.89][cue]:t;
     drawSunrise(c,hero,school,shot,reduced);
+    finishPortraitScene(c);
     screen.style.opacity=clamp(min(t*4,(7.65-t)*2.3),0,1);
     frameId=requestAnimationFrame(step);
   }
