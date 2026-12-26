@@ -7647,10 +7647,10 @@ function spawn(kind, a = rand(0, TAU), dist = 0, elite = false) {
     threatNow = threat(time);
   dist = dist || min((W / 2 + 15) / abs(cos(a)), (H / 2 + 15) / abs(sin(a)), 310);
   if (!king) {
-    hp *= 1.5*threatNow[1]*p.mode.hp*endlessGrowth();
+    hp *= (elite ? 1.8 : 1.725)*threatNow[1]*p.mode.hp*endlessGrowth();
     xp *= 5/3;
     dmg = (dmg + floor(threatNow[4]))*endlessGrowth();
-    speed = min(speed * rand(0.95, 1.13) * threatNow[2]*p.mode.speed*endlessGrowth(), minionCap());
+    speed = min(speed * 1.05 * rand(0.95, 1.13) * threatNow[2]*p.mode.speed*endlessGrowth(), minionCap());
   }
   if (elite) {
     hp *= 7.2;
@@ -7659,6 +7659,7 @@ function spawn(kind, a = rand(0, TAU), dist = 0, elite = false) {
     dmg += 5*endlessGrowth();
     xp = 24;
   }
+  if (!king) dmg *= 1.1;
   let e = {
     x: p.x + cos(a) * dist,
     y: p.y + sin(a) * dist,
