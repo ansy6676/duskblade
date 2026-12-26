@@ -7399,15 +7399,23 @@ function roll(rareSlots,bossReward=false,grantCount=0){
       if(!pool.length)pool=items.filter(i=>i.level===2&&allowed(i));
       if(!pool.length)pool=items.filter(i=>i.level<=2&&allowed(i));
     }
-    const fresh=pool.filter(i=>!owned.has(i.stat));
-    const links=fresh.filter(i=>partners.has(i.stat));
     const freshRoll=pool.filter(i=>!(p.previousOffer||[]).includes(i.id));
-    const smartLinks=links.filter(i=>freshRoll.includes(i));
-    const matching=fresh.filter(i=>p.scores[scoreOwner.get(i.stat)]?.keys.size<6&&freshRoll.includes(i));
-    const boosted=smartLinks.length&&random()<.36;
     const normal=freshRoll.length?freshRoll:pool;
     const unique=normal.filter(i=>!owned.has(i.stat));
-    chosen.push(pick(matching.length&&random()<.42?matching:boosted?smartLinks:unique.length&&random()<.74?unique:normal));
+    const candidates=unique.length&&random()<.74?unique:normal;
+    // A matching score and a recipe share one bonus. Repeats stay at base weight.
+    let total=0;
+    const weights=candidates.map(i=>{
+      const n=p.scores[scoreOwner.get(i.stat)]?.keys.size||0;
+      const scoreWeight=n>=1&&n<=3?4:n===4||n===5?2:1;
+      const linkWeight=partners.has(i.stat)?4:1;
+      const w=owned.has(i.stat)?1:Math.max(scoreWeight,linkWeight);
+      total+=w;
+      return w;
+    });
+    let ticket=random()*total;
+    const at=weights.findIndex(w=>(ticket-=w)<0);
+    chosen.push(candidates[at<0?candidates.length-1:at]);
   }
   return chosen;
 }
