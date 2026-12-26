@@ -4438,7 +4438,7 @@ function tier(level, rows) {
 tier(1, [
   ['过载踏板', '全部伤害 +22%。', 'atk', 0.22, 0, '磨刀石'],
   ['练习节拍器', '普攻速度 +18%。', 'rate', 0.18, 1, '迅捷手套'],
-  ['放学跑鞋', '移速 +10%。', 'speed', 0.1, 2, '猎人长靴'],
+  ['放学跑鞋', '连续冲刺次数 +1，最后一次冲刺后进入冷却。', 'speed', 1, 2, '猎人长靴'],
   ['加长背带', '斩击范围和普攻飞行物大小 +30%。', 'size', 0.3, 0, '长柄'],
   ['调音夹', '暴击率 +12 个百分点。', 'crit', 0.12, 3, '鹰眼'],
   ['社团便当', '生命上限 +25，立即回复 25 点。', 'max', 25, 4, '红玛瑙'],
@@ -4607,6 +4607,15 @@ tier(4, [
 ['无下限','半径 130 内，敌人和敌弹越近越慢，最高减速 99%。首领也受影响。每 30 秒清除半径 130 内的敌弹和普通敌人。','infinity',1,63],
 ['自由残缺变','每 30 秒随机变身 10 秒。蓝豹停攻无敌，清除半径 90 内非首领。雷鸟移速 240%，禁冲刺。绿鱼无法通过其他方式回血，每秒回复 10 点生命。','metamorph',1,64]
 ]);
+// Append before removing retired entries to preserve every existing discovery ID.
+tier(1,[
+ ['C 和弦','可升级。初始伤害、攻击半径、攻速各 −10%，每升一级各增加 20 个百分点。领取后完成以下任务，每项升一级，顺序不限。① 达成 2499 连杀　② 击败 1 名首领　③ 存活 4 分钟。满级三项各 +50%，每达成 100 的整数倍连杀回复 8 点生命。','cChord',1,65,'C和弦 c和弦'],
+ ['羽丘跑鞋','移动速度 +30%。','haneShoes',.30,66],
+ ['爱音的平板','每 10 秒随机获得一种可临时生效的道具效果，持续 10 秒。优先抽取未持有道具，不占背包，不计入乐章。','anonTablet',1,67]
+]);
+tier(2,[
+ ['素世的红茶','每 30 秒画面轻微扭曲，所有怪物和首领沉睡 5 秒，停止移动和攻击，敌弹暂停。','soyoTea',1,68]
+]);
 items.find(it=>it.stat==='advance').level=2;
 for (const [stat, level] of [
   ['cable', 2], ['thorn', 2], ['lastChord', 2], ['labeler', 2], ['tooth', 2], ['bell', 2],
@@ -4757,13 +4766,21 @@ classify('panda','无敌','特殊攻击',[SPECIAL]);
 classify('cicada','致命伤','复活',[]);
 classify('infinity','近身','减速',[]);
 classify('metamorph','定时','变身',[]);
+classify('cChord','成长','可升级',attackNames);
+classify('haneShoes','属性','移动速度',[]);
+classify('anonTablet','定时','随机道具',attackNames);
+classify('soyoTea','定时','沉睡',[]);
 items.forEach(describeAttack);
 
 // 选择卡片使用的简短效果说明；完整描述保留在 gearView / 图鉴。
 const ITEM_BRIEFS = {
   atk: "全部伤害 +22%",
   rate: "普攻速度 +18%",
-  speed: "移速 +10%",
+  speed: "连续冲刺次数 +1",
+  cChord: "可升级",
+  soyoTea: "每 30 秒让所有敌人沉睡 5 秒",
+  haneShoes: "移速 +30%",
+  anonTablet: "每 10 秒随机获得一种道具效果，持续 10 秒",
   size: "普攻范围 +30%",
   crit: "暴击率 +12%",
   max: "生命上限 +25，回复 25",
@@ -5257,7 +5274,14 @@ function paintGear(id){
  case 'greenFish':
  p(T,11,9,18,4,17,10,18,15);p(G,5,5,10,2,11,8,11,15,7,17);
  d(T,8,10,6,5);r(W,4,12,7,2);o(K,5,9,2);r(W,5,8);l(H,10,7,11,9,10,11);gl(14,4,G);break;
-case 'atk':board(R);bolt(6,6);break;
+case 'cChord':
+ b(V,4,1,12,18);r(D,5,2,10,15);r(P,6,3,8,2);r(P,6,5,2,9);r(P,6,13,8,2);r(W,7,3,5);gl(14,10,Y);break;
+ case 'soyoTea':
+ o(W,10,16,8,2);b(Y,13,8,6,6);r(D,14,9,3,3);b(C,3,7,12,8);r(O,4,8,10,2);r(F,5,8,8);r(W,5,11,2,3);l(W,8,6,7,4,9,2);l(Y,12,5,11,3);break;
+ case 'haneShoes':shoe(A,3,7);l(P,2,4,8,4);r(W,1,6,5);gl(14,5,P);break;
+ case 'anonTablet':
+ b(P,2,3,16,14);r(K,3,4,14,12);r(V,4,5,12,9);l(W,8,12,8,7,13,6,13,10);o(P,7,12,2,1);o(P,12,10,2,1);r(W,9,15,3);gl(4,4,A);break;
+ case 'atk':board(R);bolt(6,6);break;
  case 'rate':meter(O);r(A,2,5,3);r(A,3,8,2);break;
  case 'speed':shoe(P,3,7);l(A,2,4,8,4);r(W,1,6,5);gl(14,5,Y);break;
  case 'size':l(D,4,15,6,3,15,5,15,16,4,15);p(P,5,3,10,3,7,16,2,16);p(V,11,3,15,4,17,16,13,16);b(Y,3,10,6,4);r(K,4,11,4,2);r(C,14,14,2,2);break;
@@ -6072,6 +6096,7 @@ function enterSchool(position) {
   }
 }
 function defeatRival(rival, final) {
+  chordTask('boss');
   join(
     ...(rival === cast.nyamu ? ['nyamu'] : []),
     ...(p.member === cast.soyo && rival === cast.sakiko ? ['mutsumi'] : []),
@@ -6539,6 +6564,7 @@ function inspectItem(it,count=0,focusPartner=null){
  if(inBook&&focusPartner)links.sort((a,b)=>Number(b.partner===focusPartner)-Number(a.partner===focusPartner));
  const q=inBook?$('searchRelics').value.trim():'';
  const note=inBook?(q&&it.alias?.includes(q)?'旧名 · '+it.alias:''):
+  it.stat==='cChord'&&p.chordProgress?'Lv.'+p.chordProgress.level+' · 伤害、半径、攻速 '+['','−10%','+10%','+30%','+50%'][p.chordProgress.level]:
   it.stat==='lifeCoin'&&p.spent?'本局已消耗。':p.fundamentals&&it.level<=2?'回归基本功 ×2 已生效。上方为基础效果。':p.orbit&&p.echo&&['orbit','echo'].includes(it.stat)?'已持有环形演台，三拍圆舞曲转为攻速 +18%。':count>1?'以下为单件效果。':'';
  const status=inBook?'已发现 '+links.length:'已激活 '+live.length;
  dlg.innerHTML='<header><div><small>'+(it===parfait?'限定甜点':tiers[it.level])+'　'+member.short+'</small><h2 id="gearTitle">'+it.name+qty+'</h2></div><button autofocus aria-label="关闭道具详情">×</button></header>'+
@@ -6681,6 +6707,9 @@ function mixHUD(){
   const t=z.tape[i];return t?'<b style="color:'+inkType[t]+'">'+(t===SHOT?'弹':t===SLASH?'斩':'爆')+'</b>':'·';
  }).join(' ')+'</span>':'';
  const extras=[z.soda?'汽水 '+z.soda+'s':'',z.debt?'预支 · 剩 '+z.debt+' 级':'',z.fever>time?'安可 '+Math.ceil(z.fever-time)+'s':'',z.chorus?'双倍 ×'+z.chorus:'',p.switcher?(z.dry?'干声':'湿声'):'',z.missed?'空拍 ×'+z.missed:''].filter(Boolean);
+ if(p.chordProgress)extras.push('C 和弦 Lv.'+p.chordProgress.level);
+ if(p.tabletEffect)extras.push('平板 · '+p.tabletEffect.item.name+' '+Math.ceil(p.tabletAt-time)+'s');
+ if(dreaming())extras.push('沉睡 '+Math.ceil(p.teaUntil-time)+'s');
  const root=$('combo');
  const html=(combo>0?'<strong>'+combo+'</strong> 连杀<i></i>':'')+tape+extras.map(x=>'<span>'+x+'</span>').join('');
  if(z.hud!==html){root.innerHTML=html;z.hud=html;z.timer=root.querySelector('i')}
@@ -6690,11 +6719,11 @@ function mixHUD(){
 <script>
 'use strict';
 // 乐章用道具 stat 去重，不依赖可变的道具序号。
-const movementItems=/*MYGO_SETS_V1*/{"anon":["plate","fan","shard","returnPick","rig","snap","crit","ribbon"],"soyo":["sand","guillotine","echo","tooth","labeler","pendulum","saw","solo"],"rana":["ram","spareLife","cat","cd","feather","rabbit","swift","speed"],"taki":["backbeat","smash","quake","drum","rate","spring","buckler","anchor"],"tomori":["page","chalk","patch","rain","ray","sling","mag","learn"],"mutsumi":["starSnack","root","garden","bronze","briar","well","max","jar"],"sakiko":["harp","pipes","reed","advance","ticket","beacon","winch","piston"],"umiri":["awl","bounty","rod","flint","scale","chill","pear","zap"],"nyamu":["spotlight","pocket","heal","horn","hive","stamp","encorePass","wish"],"uika":["needle","followSpot","moth","prism","crossfire","lantern","flashback","mirror"]}/*MYGO_SETS_END*/;
+const movementItems=/*MYGO_SETS_V1*/{"anon":["plate","shard","snap","crit","cChord","soyoTea","haneShoes","anonTablet"],"soyo":["sand","guillotine","echo","tooth","labeler","pendulum","saw","solo"],"rana":["ram","spareLife","cat","cd","feather","rabbit","swift","speed"],"taki":["backbeat","smash","quake","drum","rate","spring","buckler","anchor"],"tomori":["page","chalk","patch","rain","ray","sling","mag","learn"],"mutsumi":["starSnack","root","garden","bronze","briar","well","max","jar"],"sakiko":["harp","pipes","reed","advance","ticket","beacon","winch","piston"],"umiri":["awl","bounty","rod","flint","scale","chill","pear","zap"],"nyamu":["spotlight","pocket","heal","horn","hive","stamp","encorePass","wish"],"uika":["needle","followSpot","moth","prism","crossfire","lantern","flashback","mirror"]}/*MYGO_SETS_END*/;
 const movements = {
  anon:[movementItems.anon,'樱色追斩','命中追加 65% 樱色追斩，同一目标每四次触发三连范围斩，每段 55%。','每次命中都引发三连范围斩，每段 55%。'],
  soyo:[movementItems.soyo,'白线裁奏','每 2 秒斩击 9 次，白线逐刀轮换目标，每刀造成 60% 伤害。','每秒 15 刀，逐刀重新索敌，每刀造成 60% 伤害。'],
- rana:[movementItems.rana,'薄荷飞扑','冲刺冷却 −25%，距离 +50%，无敌 +0.12 秒，沿途每个敌人追加 3 倍伤害。','化身猫咪，可连冲三次，第三次才进入冷却。'],
+ rana:[movementItems.rana,'薄荷飞扑','冲刺冷却 −25%，距离 +50%，无敌 +0.12 秒，沿途每个敌人追加 3 倍伤害。','化身猫咪，基础可连冲三次，放学跑鞋额外增加次数，最后一次才进入冷却。'],
  taki:[movementItems.taki,'裂地重拍','普攻替换为半径 94 的裂地重击，威力 ×2.2。','裂地半径扩大至 122，威力 ×2.2，向前追加一道 1.8 倍伤害的冲击波。'],
  tomori:[movementItems.tomori,'星雨手记','每 3 次普攻向敌人最密集处砸落巨石，造成 4.2 倍范围伤害。','保留巨石，每 10 次普攻追加一颗 9 倍伤害的大范围坠星。'],
  mutsumi:[movementItems.mutsumi,'黄瓜狂想','六件限定，收集途中不改变武器。','停奏原武器，基础每秒约 27 根黄瓜，黄瓜暴雨进化后翻倍。每根 40% 伤害，继承伤害、攻速和半径加成，连续投掷每 0.3 秒触发一次普攻效果。'],
@@ -7277,6 +7306,95 @@ function scoreAura(){
 // 被动叠加、道具获取、升级抽卡 roll 与稀有度
 'use strict';
 
+// 爱音：只把永久获得的道具计入背包和乐章。
+function dashCount(){
+  return (movement('rana')===2?3:1)+(p.extraDashes||0);
+}
+function chordStats(delta){
+  p.atk+=delta;p.rate+=delta;p[radiusKey()]+=delta;
+}
+function chordTask(key){
+  const c=p.chordProgress;
+  if(!c||c[key])return;
+  c[key]=true;c.level++;chordStats(.2);
+  c.blooms.push({start:time,level:c.level});
+  label(p.x,p.y-28,'C 和弦 · Lv.'+c.level,'#ffabce',true);
+}
+// Temporary bonuses are reversible. Never grant currency, permanent upgrades,
+// one-shot rewards, extra lives, or another copy of the tablet.
+const tabletStats=new Set('haneShoes atk rate size crit mag armor cd learn thorn chill boom fury ram beatGain cutGain shotGain stageGain'.split(' '));
+const tabletKeys=new Set('backbeat aperture cable solo echo spotlight smash wave fan zap labeler tooth bell shard pendulum needle mix pear mirror sling prism parry ice drum saw ray garden flint scale tack returnPick rabbit raincoat whistle fish swift rod sand ribbon pipes piston chipBank anchor thumb hush dice awl wallClock plague furnace reed voltBoot hive buckler shrapnel turret cinder winch flashback hound chime guillotine delay wine cat rain poles harp quake crossfire butterfly rewind'.split(' '));
+const tabletPool=items.filter(i=>tabletStats.has(i.stat)||tabletKeys.has(i.stat));
+function rotateTablet(){
+  const prev=p.tabletEffect;
+  if(prev){
+    p[prev.prop]-=prev.amount;
+    if(!prev.numeric&&p[prev.prop]===0)delete p[prev.prop];
+  }
+  const choices=tabletPool.filter(i=>i.stat!==prev?.item.stat&&!ownsGear(i.stat));
+  const item=pick(choices.length?choices:tabletPool.filter(i=>tabletStats.has(i.stat)&&i.stat!==prev?.item.stat));
+  const prop=item.stat==='size'?radiusKey():item.stat==='haneShoes'?'speed':item.stat,numeric=tabletStats.has(item.stat);
+  const amount=item.val*(numeric&&item.level<=2?boost(1):1);
+  p[prop]=(p[prop]||0)+amount;
+  p.tabletEffect={item,prop,numeric,amount};
+}
+function updateAnonItems(){
+  const c=p.chordProgress;
+  if(c&&!c.survival&&time+1e-7>=c.start+240)chordTask('survival');
+  if(p.anonTablet&&time+1e-7>=p.tabletAt){
+    p.tabletAt+=10*(1+floor((time+1e-7-p.tabletAt)/10));rotateTablet();
+  }
+  if(p.soyoTea&&time+1e-7>=p.teaAt){
+    p.teaAt+=30*(1+floor((time+1e-7-p.teaAt)/30));p.teaUntil=p.teaAt-25;
+    ring(p.x,p.y,86,'#ffd09a',.6);
+  }
+}
+function dreaming(){return time+1e-7<p.teaUntil}
+function chordBlossoms(){
+  const blooms=p.chordProgress?.blooms;
+  if(!blooms?.length)return;
+  while(blooms.length&&time-blooms[0].start>1.25)blooms.shift();
+  for(const f of blooms){
+    const t=time-f.start,n=visualLow()?12:24;
+    g.save();g.translate(p.x,p.y);
+    for(let i=0;i<n;i++){
+      const u=(t-(i%4)*.055)/1.05;
+      if(u<0||u>1)continue;
+      const a=i*2.4+f.level*.8+u*1.3,r=10+(34+i%5*8)*(1-(1-u)**3);
+      g.save();g.translate(round(r*cos(a)),round(r*sin(a)+u*u*28-13*u));
+      g.globalAlpha=min(1,u*12,(1-u)*4);
+      g.rotate(a+u*3);
+      if(i%4===0){
+        for(let j=0;j<5;j++){
+          g.rotate(TAU/5);box(-1,-5,3,4,'#ff92b9');box(-1,-5,2,2,'#ffe0ed');
+        }
+        box(-1,-1,3,3,'#ffdf81');
+      }else{
+        box(-2,-1,4,3,'#ff91b8');box(-1,-2,3,2,'#ffdde9');
+      }
+      g.restore();
+    }
+    g.restore();
+  }
+}
+let teaCanvas;
+function teaRipple(){
+  if(!dreaming()||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  const t=time-p.teaUntil+5,k=view.height/H;
+  const amp=min(1,t*3,(5-t)*3)*1.6*k;
+  if(amp<=0)return;
+  teaCanvas??=document.createElement('canvas');
+  if(teaCanvas.width!==view.width||teaCanvas.height!==view.height){
+    teaCanvas.width=view.width;teaCanvas.height=view.height;
+  }
+  const src=teaCanvas.getContext('2d'),dst=view.getContext('2d');
+  src.drawImage(view,0,0);
+  const step=(visualLow()?16:8)*k;
+  for(let y=0;y<view.height;y+=step){
+    const dx=round(amp*sin(t*3.2+y/(k*31))),h=min(step,view.height-y);
+    if(dx)dst.drawImage(teaCanvas,0,y,view.width,h,dx,y,view.width,h);
+  }
+}
 function radiusKey(){return p.member.basicType===SHOT?'shotSize':'size'}
 function boost(v){return p.fundamentals?v*2:v}
 function wholeBoost(key,n){
@@ -7288,7 +7406,9 @@ const numericGear=new Set('atk rate speed size crit max mag armor cd learn feath
 function passive(i,factor){
   const k=i.stat,v=i.val*factor;
   function add(key,n){p[key]=(p[key]||0)+n}
-  if(numericGear.has(k))add(k==='size'?radiusKey():k,v);
+  if(k==='speed')add('extraDashes',v);
+  else if(k==='haneShoes')add('speed',v);
+  else if(numericGear.has(k))add(k==='size'?radiusKey():k,v);
   if(k==='parfait'||k==='max'){
     const hp=(k==='parfait'?50:i.val)*factor;
     if(k!=='max')p.max+=hp;
@@ -7311,6 +7431,12 @@ function getItem(i) {
   if(s==='fundamentals'&&p.bag.some(it=>it.level>=3)||p.fundamentals&&i.level>=3)return;
   if(!scoreAllowed(i))return;
   p.bag.push(i);gainScore(i);
+  if(s==='cChord'){
+    p.chordProgress={start:time,level:1,blooms:[]};
+    chordStats(-.1);
+  }
+  if(s==='soyoTea')p.teaAt=time+30;
+  if(s==='anonTablet')p.tabletAt=time+10;
   if (i.level >= 3) visualBurst(p.x, p.y, i.level === 4 ? 91 : 69,
     colors[i.level] || gold, 'rare');
   const z=p.mixState;
@@ -7366,7 +7492,7 @@ function slotTier(mask,bossReward){
 }
 function roll(rareSlots,bossReward=false,grantCount=0){
   const chosen=[],owned=new Set(p.bag.map(it=>it.stat));
-  const support=new Set(['rate','atk','crit','max','speed','size','armor','cd','heal','learn','chill']);
+  const support=new Set(['rate','atk','crit','max','size','armor','cd','heal','learn','chill']);
   const partners=new Set();
   for(const [a,b] of recipes){
     if(owned.has(a))partners.add(b);
@@ -8362,6 +8488,10 @@ function defeatEnemy(e,a,chain=0){
     });
   kills++;
   combo++;
+  if(p.chordProgress){
+    if(combo>=2499)chordTask('streak');
+    if(p.chordProgress.level===4&&combo%100===0)heal(8);
+  }
   streakLeft=p.wallClock?2.2+boost(2):2.2;
   if (p.wallClock && combo % 20 === 0) recoverFromLoot(boost(2));
   
@@ -9180,7 +9310,8 @@ function move(dt, elapsed = dt) {
   p.swing -= dt;
   const mint=movement('rana'),trail=mint?'#7affc7':p.member.color;
   const dashScale=(mint?1.5:1)*(1+(p.feather||0));
-  if (dashQueued && (!mint||p.dash<=0) && p.wait <= 0 && p.form!=='thunderBird') {
+  const chainLimit=dashCount();
+  if (dashQueued && (chainLimit===1&&!mint||p.dash<=0) && p.wait <= 0 && p.form!=='thunderBird') {
     p.lastDash = time;p.mixState.depart={x:p.x,y:p.y};
     if (p.tack) detonate(p.x, p.y, 42, boost(2.3), 0.55);
     if (p.whistle) missiles(wholeBoost('whistle',1), atan2(dir.y, dir.x));
@@ -9190,9 +9321,11 @@ function move(dt, elapsed = dt) {
     p.wait = p.dashCooldown = max(0, 1.5 * (1-boost(.15)) ** round(p.cd / boost(.15)) - (p.cdCut || 0));
     if(mint){
       p.inv=max(p.inv,.46);p.wait=p.dashCooldown*=.75;
-      if(mint===2){p.dashStep=((p.dashStep||0)+1)%3;if(p.dashStep)p.wait=0}
+
       ring(p.x,p.y,42,trail);
     }
+    p.dashStep=((p.dashStep||0)+1)%chainLimit;
+    if(p.dashStep)p.wait=0;
     p.vector = { ...dir };
     p.visualDashAt = -1;
   if(p.evo==='pounce'){
@@ -9293,7 +9426,7 @@ function move(dt, elapsed = dt) {
 'use strict';
 
 function enemies(dt,elapsed=dt) {
-  if(time<p.iceUntil){
+  if(time<p.iceUntil||dreaming()){
     for(const e of en){
       e.hurt-=dt;
       if(e.king)for(const key of ['volleyAt','specialAt','nextPounce','arrival','accentAt','hiss','dashAt','rearAt']){
@@ -9425,7 +9558,7 @@ if(e.king&&e.locked){v=0;e.kx=e.ky=0} if (e.hurt > 0.035 && !e.king) v *= e.elit
 
 function projectiles(dt) {
   for (let s of shots.slice()) {
-    if(s.t<=0||s.mode==='foe'&&time<p.iceUntil)continue;
+    if(s.t<=0||s.mode==='foe'&&(time<p.iceUntil||dreaming()))continue;
     if (visual.clock >= (s.fxAt ?? 0)) {
       s.fxTailX = s.fxX ?? s.x;
       s.fxTailY = s.fxY ?? s.y;
@@ -9512,7 +9645,7 @@ function projectiles(dt) {
   }
   shots = shots.filter((s) => s.t > 0);
   for (let o of events)
-    if(time<p.iceUntil&&(o.collapse||o.stripe||o.danger))continue;
+    if((time<p.iceUntil||dreaming())&&(o.collapse||o.stripe||o.danger))continue;
     else if (o.collapse) {
       o.t -= dt;
       o.r = 37 + 91 * clamp(o.t / 1.9, 0, 1);
@@ -9781,6 +9914,7 @@ function drawIV(){
 
 function tick(dt, elapsed = dt) {
   time += elapsed;
+  updateAnonItems();
   processForm();
   const zMix=p.mixState;
   while(zMix.soda>0&&time+1e-7>=zMix.sodaNext){
@@ -10406,11 +10540,15 @@ function drawEnemy(e) {
   }
   if (e.fire > time) box(x + 1, y - e.r - 2, 3, 2, '#ff873b');
 
+  if(dreaming()&&(!dense||e.king||e.elite||e.phase<1.3)){
+    g.save();g.fillStyle='#ffdfa5';g.font='bold 10px monospace';g.textAlign='center';
+    g.fillText('zZ',x+5,y-e.r-8+round(2*sin(time*3+e.phase)));g.restore();
+  }
   if (time<p.iceUntil||e.frozen > time) arc(x, y, e.r + 2, 0, TAU, aqua, 2);
   if (e.king) {
     rivalSprite(e, x, y + bob, blink);
     const lead = min(e.volleyAt, e.specialAt) - time;
-    if (lead > 0 && lead < .43 && time >= p.iceUntil) {
+    if (lead > 0 && lead < .43 && time >= p.iceUntil && !dreaming()) {
       const charge = 1 - lead / .43;
       pixelGlow(x, y, e.r + 15, e.artist.color, .27 + charge * .54);
       arc(x, y + 7, e.r + 5, -Math.PI / 2, -Math.PI / 2 + TAU * charge, e.artist.color, 2);
@@ -11649,7 +11787,7 @@ function render(frozen = false) {
   if(p.guard>1)arc(p.x,p.y,17,0,TAU,white);if (p.guard) arc(p.x, p.y, 15, 0, TAU, aqua, 1.5);
   else if (p.jar && p.reserve > 0) arc(p.x, p.y, 15, 0, (TAU * p.reserve) / (p.shield ? 6 : 12), aqua);
   if (p.inv > 0 && sin(time * 40) > 0) g.globalAlpha = dense ? 0.83 : 0.59;
-  scoreAura();drawIV();
+  scoreAura();drawIV();chordBlossoms();
   if(p.form)drawIVSprite(p.form,p.x,p.y+2*sin(time*7),34);
   else if(movement('rana')===2)g.drawImage(catFrame,p.x-21,p.y-18,42,35);
   else if(movement('mutsumi'))faceAt(p.member,p.x,p.y,35,0);
@@ -11706,6 +11844,7 @@ function render(frozen = false) {
     g.restore();
   }
   finishPortraitScene(g);
+  teaRipple();
 }
     </script>
 <script>
@@ -11747,11 +11886,11 @@ function updateHUD() {
   if(movement('nyamu'))$('school').textContent+=' · 巨大化 '+growthStacks();
   const noDash=p.form==='thunderBird';
   const cooldown = (Math.ceil(p.wait * 10) / 10).toFixed(1);
-  $('ready').innerHTML = icon('dash') + (noDash?'雷鸟 · 禁冲刺':p.wait > 0 ? cooldown + ' s' : movement('rana')===2?'连冲 ×'+(3-(p.dashStep||0)):'冲刺就绪');
+  $('ready').innerHTML = icon('dash') + (noDash?'雷鸟 · 禁冲刺':p.wait > 0 ? cooldown + ' s' : dashCount()>1?'连冲 ×'+(dashCount()-(p.dashStep||0)):'冲刺就绪');
   $('ready').style.color = p.wait > 0 ? '#afa1c8' : gold;
   if (touch) {
     const button = $('dash');
-    button.textContent = noDash?'禁用':p.wait > 0 ? cooldown : movement('rana')===2?'冲刺×'+(3-(p.dashStep||0)):'冲刺';
+    button.textContent = noDash?'禁用':p.wait > 0 ? cooldown : dashCount()>1?'冲刺×'+(dashCount()-(p.dashStep||0)):'冲刺';
     button.classList.toggle('cooling', noDash||p.wait > 0);
     button.style.setProperty('--charge', 100 * clamp(p.dashCooldown > 0 ? 1 - p.wait / p.dashCooldown : 1, 0, 1) + '%');
   }
@@ -11809,6 +11948,10 @@ function list(arr) {
     entry.prepend(itemIcon(it));
     entry.querySelector('.rule').style.color=info.tint;
 
+      if (it.stat==='cChord'&&p.chordProgress){
+        const level=p.chordProgress.level;
+        entry.lastChild.innerHTML+='<div class="comboTip">Lv.'+level+' · 伤害、半径、攻速 '+['','−10%','+10%','+30%','+50%'][level]+'</div>';
+      }
       if (it.stat === 'lifeCoin' && p.spent)
         entry.lastChild.innerHTML += '<div class="comboTip">已消耗</div>';
       for (const pair of activeRecipes())
@@ -12219,6 +12362,7 @@ function upgrade(rareSlots, reward = '') {
 
     if(!it.training)addPartnerIcons(b,it);
     if (!it.training && it !== parfait) markRareReward(b, it.level);
+    if(it.stat==='cChord')b.querySelector('.rule').hidden=true;
     b.onclick = () => select(i);
     row.append(b);
   });
