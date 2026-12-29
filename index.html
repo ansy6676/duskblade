@@ -4844,6 +4844,7 @@ function bossFight(e, dt, target=p) {
   e.locked = !!e.sealed;
   for (const z of e.patterns) {
     const rush = isBossRush(z.k);
+    if(rush&&enemyWebbed(e))continue;
     if (
       p.infinity &&
       rush &&
@@ -5368,6 +5369,198 @@ function titleFrame(t) {
 }
 </script>
 <script>
+'use strict';
+
+// 每个声部沿用关卡的十六分音符时钟。六件是对原句的变奏，不叠播第二条轨道。
+const movementParts = {
+  anon:    {name:'切分节奏吉他', extra:'加入反拍回扫'},
+  soyo:    {name:'无品贝斯',     extra:'句尾加入走句'},
+  rana:    {name:'滑音主奏吉他', extra:'加入短倚音'},
+  taki:    {name:'通鼓',         extra:'加入下行滚奏'},
+  tomori:  {name:'星落钟琴',     extra:'加入高音回声'},
+  mutsumi: {name:'闷音电吉他',   extra:'加入五度应答'},
+  sakiko:  {name:'钢琴琶音',     extra:'转入高音下行琶音'},
+  umiri:   {name:'击弦贝斯',     extra:'加入八度双击'},
+  nyamu:   {name:'手拍与沙锤',   extra:'加入三连摇奏'},
+  uika:    {name:'柔声合唱', extra:'加入第二条和声'}
+};
+function partDescription(id) {
+  const part=movementParts[id];
+  return '声部 · '+part.name+'，六件后'+part.extra+'。';
+}
+
+// 使用原曲采样器的独立噪声源，所有音色只在内存中合成一次。
+function makeMovementBank(sample) {
+  const {sin:s,exp:e,tanh:sat,PI}=Math;
+  sample('strum',1,220,(t,x,n)=>e(-4*t)*(.49*s(x)+.2*s(1.003*x)
+    +.27*s(2*x)+.21*s(3*x)*e(-5*t)+.19*(n+s(5*x))*e(-63*t)));
+  sample('fretless',2.6,110,(t,x)=>{
+    const y=x+.075*s(PI*9*t);
+    return (1-e(-56*t))*e(-.87*t)*(.81*s(y)+.27*s(2*y)+.22*s(3*y)*e(-7*t));
+  });
+  sample('glide',1.6,330,(t,x)=>{
+    const y=x-3.45*(1-e(-29*t))+.21*(1-e(-6*t))*s(PI*10.4*t);
+    return sat(1.14*s(y)+.44*s(2*y)+.28*s(3*y))*e(-1.9*t);
+  });
+  sample('tom',.76,147,(t,x,n)=>e(-7*t)*(.86*s(x+4.8*(1-e(-34*t)))+.3*s(1.58*x)*e(-8*t)+.42*n*e(-95*t)));
+  sample('glass',1.8,660,(t,x)=>e(-2.76*t)*(.7*s(x)+.15*s(x*2.002)
+    +.18*s(2.72*x)*e(-10*t)+.21*s(4.18*x)*e(-14*t)));
+  sample('muteGuitar',.72,147,(t,x,n)=>e(-8.7*t)*sat(1.5*s(x)+.76*s(2*x)+.59*s(3*x)+.44*n*e(-96*t)));
+  sample('hammer',1.9,330,(t,x,n)=>e(-2.32*t)*(.41*s(x)+.23*s(1.0015*x)+.23*s(2.001*x)
+    +.19*s(3.004*x)*e(-2*t)+.12*s(4.008*x)*e(-5*t)+.24*n*e(-216*t)));
+  sample('slap',.85,110,(t,x,n)=>e(-6.4*t)*(.71*s(x)+.3*s(2*x)+.39*s(4*x)*e(-9*t)
+    +(.54*n+.29*s(7*x))*e(-73*t)));
+  sample('clap',.29,0,(t,x,n,h)=>{
+    const bursts=t<.036?e(-152*(t%.012)):e(-22*(t-.036))*.73;
+    return (n*.65+h*.32+.15*s(PI*2130*t))*bursts;
+  });
+  sample('shake',.16,0,(t,x,n,h)=>h*(1-e(-110*t))*e(-25*t)*2.1);
+  sample('choir',3.4,330,(t,x,n)=>{
+    const y=x+.066*s(PI*9*t);
+    return (1-e(-8*t))*(.55*s(y)+.23*s(.997*y)+.15*s(2*y)+.14*s(3*y)+.04*s(5*y)+.018*n);
+  });
+}
+
+// 以当前小节的三和弦为素材。中高声部按音区就近转位，避开旋律中正在
+// 延长的音和接下来将要经过的半音。低声部则紧跟原曲的和弦根音。
+function arrangeMovements(track,bar,beat,root,note,line,strong,emit) {
+  const {scores,battle,school}=track;
+  const level=id=>scores[id]?.tier||0;
+  let count=0;
+  for(const id in scores)if(level(id)&&movementParts[id])count++;
+  if(!count)return emit;
+
+  const phrase=bar%4, odd=bar%2, dense=count>=5, cadence=phrase===3;
+  const fillSpace=line[6]==='-'||line[6]==='.';
+  const roll=level('taki')===2&&(cadence||phrase===1&&(!dense||fillSpace));
+  const gain=(strong?1:.92)/Math.sqrt(1+.22*(count-1));
+  const base=note(root)-12, fifth=note(root+4)-12;
+  const triad=[base,note(root+2)-12,fifth].map(pitch=>48+pitch%12).sort((a,b)=>a-b);
+  const tone=slot=>triad[slot%3]+12*floor(slot/3);
+  function send(id,pitch,len,volume,pan,offset=0){
+    emit(id,pitch,min(len,15.98-beat-offset),gain*volume,pan,offset);
+  }
+  function melody(id,slot,len,volume,pan,offset=0,avoid){
+    const start=floor(beat/2), end=min(7,floor((beat+offset+len-.001)/2));
+    let from=start;
+    while(from>0&&line[from]==='-')from--;
+    function clashes(pitch){
+      if(pitch===avoid)return true;
+      for(let i=from;i<=end;i++){
+        if(line[i]==='-'||line[i]==='.')continue;
+        const distance=Math.abs(note(+line[i]-1)-pitch)%12;
+        if(distance===1||distance===11)return true;
+      }
+      return false;
+    }
+    let pitch=tone(slot);
+    if(clashes(pitch)){
+      // 换成相邻的和弦音，长音仍冲突时留空，给主旋律让位。
+      pitch=tone(slot-1);
+      if(clashes(pitch)){
+        pitch=tone(slot+1);
+        if(clashes(pitch))return;
+      }
+    }
+    send(id,pitch,len,volume,pan,offset);
+    return pitch;
+  }
+
+  // 左右吉他交错落拍。睦用 3+3+2 的重音型，爱音在空隙反扫。
+  if(level('anon')){
+    const up=beat===2||beat===10||(!dense&&beat===6);
+    const back=level('anon')===2&&(beat===7||beat===15&&!roll&&(!dense||odd));
+    if(up||back){
+      const start=back?3:1+odd;
+      const first=melody('strum',start,back?.75:1.66,back?.14:.196,-.56);
+      melody('strum',start+(back?-1:1),back?.65:1.45,.137,-.46,.083,first);
+    }
+  }
+  if(level('mutsumi')){
+    const pulse=beat%8;
+    if(pulse===0||pulse===3||pulse===6&&(!dense||!odd)&&!(beat===14&&roll))
+      send('muteGuitar',base,pulse===0?1.7:1.13,pulse===0?.194:.145,.53);
+    if(level('mutsumi')===2&&(beat===13&&!roll||beat===5&&(!dense||roll)))
+      send('muteGuitar',fifth,1.24,.167,.47);
+  }
+
+  // 两把贝斯分工，长线支撑前半拍，短促的勾弦填在弱拍。
+  const duet=level('soyo')&&level('umiri');
+  if(level('soyo')){
+    const walk=level('soyo')===2&&(odd||strong);
+    if(beat===0||beat===8)send('fretless',beat===8&&odd?fifth:base,duet?4.46:walk&&beat===8?3.86:7.42,.226,-.11);
+    if(walk&&(beat===12||beat===14))send('fretless',beat===12?note(root+2)-12:fifth,1.86,.202,-.11);
+  }
+  if(level('umiri')){
+    if(beat===5||beat===13&&!roll&&(!duet||!odd))send('slap',base,1.42,.319,.12);
+    if(beat===7||beat===15&&!dense&&!roll){
+      if(level('umiri')===2)send('slap',base,.43,.21,.1);
+      send('slap',base+12,level('umiri')===2?.52:.85,.245,.19,level('umiri')===2?.43:0);
+    }
+  }
+
+  // 灯先下落，乐奈在后半小节回答。钢琴绕开这两处高音。
+  if(level('tomori')){
+    const entry=line[1]==='-'||line[1]==='.'?2:1;
+    if(beat===entry)melody('glass',[8,7,7,6][phrase],4.72-entry,.18,.42);
+    if(beat===5&&!(cadence&&dense))melody('glass',[6,5,6,5][phrase],3.8,.137,.42);
+    if(level('tomori')===2&&beat===7)melody('glass',odd?8:7,2.78,.124,-.32,.34);
+  }
+  if(level('rana')){
+    const grace=level('rana')===2;
+    const entry=line[5]==='-'||line[5]==='.'?10:9;
+    if(beat===entry){
+      if(grace)melody('glide',odd?4:5,.57,.138,-.39);
+      melody('glide',[4,5,6,5][phrase],12.94-entry-(grace?.52:0),.183,-.38,grace?.52:0);
+    }
+    if(beat===13&&!(dense&&roll))melody('glide',[6,4,5,3][phrase],2.73,.155,-.29);
+  }
+  if(level('sakiko')){
+    const run=level('sakiko')===2&&beat>=8&&!roll&&(phrase===2||fillSpace&&!level('rana'));
+    if(run&&beat%2===0)melody('hammer',7-(beat-8)/2,2.86,beat===8?.187:.139,.29);
+    else if(!run&&beat%4===0&&!(beat===12&&dense&&roll)){
+      const slot=(odd?[2,4,3,5]:[1,3,5,4])[beat/4];
+      melody('hammer',slot,4.64,.202,beat%8?.34:-.21);
+    }
+  }
+  if(level('uika')&&(beat===0||beat===8)){
+    const slot=(beat===8)!==Boolean(odd)?4:3;
+    const first=melody('choir',slot,7.92,.162,-.28);
+    if(level('uika')===2)melody('choir',slot-2,7.58,.117,.32,.26,first);
+  }
+
+  // 通鼓在句尾收束，沙锤的三连音占用整整一拍，避免和原曲军鼓抢重拍。
+  if(level('taki')){
+    if(beat===6||beat===10)send('tom',beat===6?fifth:base,2.19,.34,beat===6?-.34:.24);
+    if(roll&&beat>=13){
+      const high=beat===13;
+      send('tom',high?base+12:beat===14?fifth:base,1.82,cadence?.24:.315,(beat-14)*.47);
+    }
+  }
+  if(level('nyamu')){
+    if(beat===4||beat===12)send('clap',0,2.25,.316,.24,.09);
+    if(level('nyamu')===2&&beat===8){
+      for(let i=0;i<3;i++)send('shake',0,1.23,[.23,.174,.196][i],-.43,i*4/3);
+    }else if(beat%4===3&&!(beat===11&&level('nyamu')===2)&&(!dense||beat<12))
+      send('shake',0,1,.22,-.42);
+  }
+
+  // 只收一点相同频段的原伴奏。底鼓与主旋律保持在前，未奏响时完全直通。
+  const bassGain=duet?.65:level('soyo')?.74:level('umiri')?.9:1;
+  const guitarGain=level('anon')&&level('mutsumi')?.62:level('anon')||level('mutsumi')?.79:1;
+  return (id,pitch,len,volume,pan,offset)=>{
+    let trim=1;
+    if(id==='bass')trim=bassGain;
+    if(id==='pad'&&level('uika'))trim=.54;
+    if(id==='hat'&&level('nyamu'))trim=.74;
+    if(id==='drive')trim=guitarGain;
+    if(!battle&&(id==='pick'||id==='keys')&&volume<.2)trim=guitarGain*(level('sakiko')?.68:1);
+    if(id==='chime'&&school!==2&&level('tomori'))trim=.68;
+    emit(id,pitch,len,volume*trim,pan,offset);
+  };
+}
+</script>
+<script>
 // MYGO · 音频系统
 // Web Audio 初始化、音乐播放器、音效合成与音量控制
 'use strict';
@@ -5444,19 +5637,22 @@ const titleStates = ['menu','team','book','difficulty'];
 function makeScoreBank(context) {
   const rate = 32000, bank = {}, randomTone = rng(95173);
   const tau = Math.PI * 2;
-  function sample(id,length,base,voice) {
+  function render(length,base,voice,noiseSource) {
     const clip=context.createBuffer(1,Math.ceil(length*rate),rate);
     const data=clip.getChannelData(0);
     let lastNoise=0;
     for(let i=0;i<data.length;i++){
       const t=i/rate, phase=t*tau*base;
-      const noise=randomTone()*2-1;
+      const noise=noiseSource()*2-1;
       const air=(noise-lastNoise)*.5;
       lastNoise=noise;
       const fade=Math.min(1,t/.0015,(length-t)/.025);
       data[i]=voice(t,phase,noise,air)*fade;
     }
-    bank[id]={clip,base};
+    return clip;
+  }
+  function sample(id,length,base,voice) {
+    bank[id]={base,clip:render(length,base,voice,randomTone)};
   }
   const decay=Math.exp, wave=Math.sin;
   sample('kick',.47,0,(t,x,n)=>wave(tau*(49*t+2.95*(1-decay(-39*t))))*decay(-9*t)
@@ -5482,6 +5678,13 @@ function makeScoreBank(context) {
     const y=x+Math.min(1,t*5)*.29*wave(tau*5.2*t);
     return Math.tanh(1.6*wave(y)+.35*wave(2*y)+.4*wave(3*y))*decay(-1.46*t);
   });
+  // 菜单和结局无需分配乐章音色。每个音色首次发声时生成，乱数种子与奏响顺序无关。
+  let patchSeed=38000;
+  makeMovementBank((id,length,base,voice)=>{
+    const seed=++patchSeed;
+    let clip;
+    bank[id]={base,get clip(){return clip??=render(length,base,voice,rng(seed))}};
+  });
   return bank;
 }
 
@@ -5496,6 +5699,8 @@ function sequenceMusicStep(track, step, emit) {
   const bass=note(root)-24;
   const fill=bar%8===7;
   const strong=battle || chorus;
+  if(track.scores&&!track.menu&&!track.finale)
+    emit=arrangeMovements(track,bar,beat,root,note,line,strong,emit);
   if (beat===0 && bar%8===0) emit('crash',0,15,.31,.18);
   if (beat===0 || beat===8 || (battle && [3,6,10,14].includes(beat))
       || (!battle && school===2 && beat===11) || (strong && beat===7)) emit('kick',0,3,.62);
@@ -5688,6 +5893,7 @@ function syncScore() {
     stopScore(true);
     player.track={school,battle,menu:title};
   }
+  player.track.scores=title?null:p.scores;
   if (!player.channel) {
     player.bank ??= makeScoreBank(ac);
     player.channel=scoreChannel(ac,player.bank,player.track,master);
@@ -5988,9 +6194,9 @@ const BASIC='普通攻击', SLASH='斩击', SHOT='飞行物', SPECIAL='特殊攻
 const attackNames=[BASIC,SLASH,SHOT,SPECIAL];
 const allHits=[SLASH,SHOT,SPECIAL];
 const lootRules={"rareIII":0.02,"rareIV":0.007,"gildRare":1.2,"commonII":0.3333333333333333,"bossIII":0.3,"bossIV":0.1,"parfait":0.01,"preferNew":0.74,"scoreStart":3,"scoreLate":2,"recipe":4,"repeatable":["rate","atk","crit","max","size","armor","cd","heal","learn"]};
-const gearParams={"aperture":{"arc":35},"feather":{"bonus":0.05},"chill":{"interval":3,"radius":100},"echo":{"every":3,"enhanced":1},"smash":{"every":5,"bonus":1},"ticket":{"bonus":2},"pendulum":{"odd":0.75,"even":2},"root":{"seconds":3},"sling":{"every":5},"prism":{"damage":0.6,"speed":230},"glass":{"bonus":0.65},"drum":{"every":4,"duration":2,"rate":0.45},"saw":{"damage":0.95,"speed":238},"fish":{"speed":210,"damage":0.68},"swift":{"seconds":2,"rate":0.35},"rod":{"every":5},"fog":{"bonus":0.12},"starSnack":{"interval":10,"damage":5,"radius":132,"secondsPerSweep":0.32},"ribbon":{"duration":3,"rate":0.45},"pipes":{"every":5},"chipBank":{"bonus":0.07,"limit":5},"anchor":{"nearby":5,"bonus":0.35},"thumb":{"speed":190,"damage":0.68},"dice":{"low":0.75,"high":1.75,"bank":1.15},"reed":{"every":2},"cinder":{"every":3,"damage":1.3,"radius":35},"hound":{"interval":1,"damage":1.85},"chime":{"interval":4},"guillotine":{"interval":0.8888888888888888,"damage":2.5,"sandDamage":4.5,"radius":55},"rain":{"targets":4,"fogTargets":7,"radius":24,"damage":1},"harp":{"count":4,"pipesCount":6},"quake":{"radius":28,"anchorRadius":42,"damage":1.18},"crossfire":{"count":4,"awlCount":8,"damage":0.78},"butterfly":{"damage":0.87,"speed":165},"fundamentals":{"multiplier":3},"training":{"multiplier":1.5},"damocles":{"chance":0.03},"panda":{"interval":20,"duration":4,"radius":160,"damage":40},"infinity":{"interval":30},"metamorph":{"interval":30,"duration":10,"heal":10},"cChord":{"initial":-0.1,"step":0.2,"seconds":240,"streak":2499,"healEvery":100,"heal":8},"anonTablet":{"interval":10},"soyoTea":{"interval":30,"duration":5},"sakikoSocks":{"interval":30,"duration":5,"distance":78,"radius":105,"damage":5,"stacks":5},"webMask":{"distance":112,"cast":0.1,"pull":0.155},"nyamuRamen":{"interval":30,"duration":10,"distance":52,"pickup":18},"studioKey":{"bonus":0.35},"melonBread":{"heal":12},"schoolPlane":{"targets":3,"radius":216,"damage":1.3,"speed":205},"duetVinyl":{"every":6,"damage":1.4,"speed":218},"mutePedal":{"radius":68,"minimum":3,"limit":8,"damage":1,"interval":7},"starAtlas":{"interval":5,"targets":6,"radius":210,"damage":3,"lineDamage":1.5,"width":5},"journey":{"bonus":0.1,"milestones":[[1000,"stats","全属性 +10%"],[5000,"upgrade","一次升级奖励"],[10000,"item","随机一件Ⅲ级道具"],[50000,"boss","一次首领奖励"],[100000,"score","随机奏响一个未获得的乐章"],[500000,"scores","全部乐章达到六件效果"],[1000000,"gear","获得全部尚未持有的Ⅳ级道具"]]},"parfait":{"damage":4,"delay":1,"cooldown":1,"radius":42},"milletDream":{"interval":60,"count":5},"awakening":{},"pokerChip":{"chance":0.6},"stardustCase":{"stars6":2},"rosePick":{"range":2,"damage":1.5},"strayBell":{"distance":1.5,"damage":2,"heal":1},"reunionRibbon":{"range":2,"damage":1.5},"downbeatClock":{"every":4,"radius":120,"damage":3,"perShot":0.5,"limit":8},"twinMonitors":{},"cucumberVine":{"size":1.5,"damage":1.5},"prismContract":{"every":3,"heal":1},"millionPlaque":{"chance":0.2,"stacks":3},"blackCard":{"count":2},"wildCard":{"count":2}};
+const gearParams={"aperture":{"arc":35},"feather":{"bonus":0.05},"chill":{"interval":3,"radius":100},"echo":{"every":3,"enhanced":1},"smash":{"every":5,"bonus":1},"ticket":{"bonus":2},"pendulum":{"odd":0.75,"even":2},"root":{"seconds":3},"sling":{"every":5},"prism":{"damage":0.6,"speed":230},"glass":{"bonus":0.65},"drum":{"every":4,"duration":2,"rate":0.45},"saw":{"damage":0.95,"speed":238},"fish":{"speed":210,"damage":0.68},"swift":{"seconds":2,"rate":0.35},"rod":{"every":5},"fog":{"bonus":0.12},"starSnack":{"interval":10,"damage":5,"radius":132,"secondsPerSweep":0.32},"ribbon":{"duration":3,"rate":0.45},"pipes":{"every":5},"chipBank":{"bonus":0.07,"limit":5},"anchor":{"nearby":5,"bonus":0.35},"thumb":{"speed":190,"damage":0.68},"dice":{"low":0.75,"high":1.75,"bank":1.15},"reed":{"every":2},"cinder":{"every":3,"damage":1.3,"radius":35},"hound":{"interval":1,"damage":1.85},"chime":{"interval":4},"guillotine":{"interval":0.8888888888888888,"damage":2.5,"sandDamage":4.5,"radius":55},"rain":{"targets":4,"fogTargets":7,"radius":24,"damage":1},"harp":{"count":4,"pipesCount":6},"quake":{"radius":28,"anchorRadius":42,"damage":1.18},"crossfire":{"count":4,"awlCount":8,"damage":0.78},"butterfly":{"damage":0.87,"speed":165},"fundamentals":{"multiplier":3},"training":{"multiplier":1.5},"damocles":{"chance":0.03},"panda":{"interval":20,"duration":4,"radius":160,"damage":40},"infinity":{"interval":30},"metamorph":{"interval":30,"duration":10,"heal":10},"cChord":{"initial":-0.1,"step":0.2,"seconds":240,"streak":2499,"healEvery":100,"heal":8},"anonTablet":{"interval":10},"soyoTea":{"interval":30,"duration":5},"sakikoSocks":{"interval":30,"duration":5,"distance":78,"radius":105,"damage":5,"stacks":5},"webMask":{"distance":112,"cast":0.1,"pull":0.155,"radius":23,"duration":2},"nyamuRamen":{"interval":30,"duration":10,"distance":52,"pickup":18},"studioKey":{"bonus":0.35},"melonBread":{"heal":12},"schoolPlane":{"targets":3,"radius":216,"damage":1.3,"speed":205},"duetVinyl":{"every":6,"damage":1.4,"speed":218},"mutePedal":{"radius":68,"minimum":3,"limit":8,"damage":1,"interval":7},"starAtlas":{"interval":5,"targets":6,"radius":210,"damage":3,"lineDamage":1.5,"width":5},"journey":{"bonus":0.1,"milestones":[[1000,"stats","全属性 +10%"],[5000,"upgrade","一次升级奖励"],[10000,"item","随机一件Ⅲ级道具"],[50000,"boss","一次首领奖励"],[100000,"score","随机奏响一个未获得的乐章"],[500000,"scores","全部乐章达到六件效果"],[1000000,"gear","获得全部尚未持有的Ⅳ级道具"]]},"parfait":{"damage":4,"delay":1,"cooldown":1,"radius":42},"milletDream":{"interval":60,"count":5},"awakening":{},"pokerChip":{"chance":0.6},"stardustCase":{"stars6":2},"rosePick":{"range":2,"damage":1.5},"strayBell":{"distance":1.5,"damage":2,"heal":1},"reunionRibbon":{"range":2,"damage":1.5},"downbeatClock":{"every":4,"radius":120,"damage":3,"perShot":0.5,"limit":8},"twinMonitors":{},"cucumberVine":{"size":1.5,"damage":1.5},"prismContract":{"every":3,"heal":1},"millionPlaque":{"chance":0.2,"stacks":3},"blackCard":{"count":2},"wildCard":{"count":2}};
 const scoreParams={"anon":{"every":4,"damage":0.65,"areaDamage":0.55,"hits":3,"radius":49},"soyo":{"interval":0.1111111111111111,"interval6":0.03333333333333333,"damage":0.5,"radius":108,"range":150},"rana":{"dashes6":3,"scale":1.5,"damage":3,"inv":0.46,"cooldown":0.75},"taki":{"radius":79.9,"radius6":103.7,"damage":2.2,"wave":1.8},"tomori":{"every":3,"starEvery":10,"radius":52,"starRadius":88,"damage":4.2,"starDamage":9},"mutsumi":{"every":4,"sweepDamage":5,"baseRate":80,"damage":0.4,"garden":2},"sakiko":{"interval":4.5,"interval6":3,"half":29,"half6":144,"duration":5,"duration6":8,"damage":2,"damage6":3,"contact":0.3,"speed":312},"umiri":{"multiplier6":2},"nyamu":{"interval":20,"interval6":10},"uika":{"xp":1.5,"fusionCost":2,"copyLevels":10}};
-const itemData=[{"stat":"atk","id":0,"name":"过载踏板","desc":"全部伤害 +22%。","val":0.22,"level":1,"shape":0,"alias":"磨刀石","rule":{"when":"属性","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"全部伤害 +22%"},{"stat":"rate","id":1,"name":"练习节拍器","desc":"普攻速度 +18%。","val":0.18,"level":1,"shape":1,"alias":"迅捷手套","rule":{"when":"属性","affects":"普攻速度","types":["普通攻击"]},"brief":"普攻速度 +18%"},{"stat":"speed","id":2,"name":"放学跑鞋","desc":"连续冲刺次数 +1，最后一次冲刺后进入冷却。","val":1,"level":1,"shape":2,"alias":"猎人长靴","rule":{"when":"属性","affects":"生存与移动","types":[]},"brief":"连续冲刺次数 +1"},{"stat":"size","id":3,"name":"加长背带","desc":"斩击范围和普攻飞行物大小 +30%。","val":0.3,"level":1,"shape":0,"alias":"长柄","rule":{"when":"属性","affects":"斩击与普攻范围","types":["普通攻击","斩击","飞行物"]},"brief":"普攻范围 +30%"},{"stat":"crit","id":4,"name":"调音夹","desc":"暴击率 +12 个百分点。","val":0.12,"level":1,"shape":3,"alias":"鹰眼","rule":{"when":"属性","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"暴击率 +12%"},{"stat":"max","id":5,"name":"社团便当","desc":"生命上限 +25，立即回复 25 点。","val":25,"level":1,"shape":4,"alias":"红玛瑙","rule":{"when":"属性","affects":"生存与移动","types":[]},"brief":"生命上限 +25，回复 25"},{"stat":"mag","id":6,"name":"粉丝来信","desc":"每拾取一枚经验晶石，有 20% 概率使本次获得的经验翻倍。","val":0.2,"level":1,"shape":5,"alias":"磁石","rule":{"when":"拾取","affects":"经验晶石","types":[]},"brief":"拾取晶石 20% 双倍经验"},{"stat":"armor","id":7,"name":"琴包内衬","desc":"每次受到的伤害减少 4 点。","val":4,"level":1,"shape":6,"alias":"皮甲","rule":{"when":"属性","affects":"生存与移动","types":[]},"brief":"每次受伤 -4"},{"stat":"backbeat","id":8,"name":"立希的底鼓","desc":"每 4 拍在脚下震开一圈敌人。鼓手每棒计一拍。","val":1,"level":1,"shape":7,"alias":"重低音箱 重锤","rule":{"when":"普攻","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"每 4 拍震开周围敌人"},{"stat":"cd","id":9,"name":"快拆搭扣","desc":"冲刺冷却时间缩短 15%。","val":0.15,"level":1,"shape":8,"alias":"沙漏","rule":{"when":"属性","affects":"生存与移动","types":[]},"brief":"冲刺冷却 -15%"},{"stat":"heal","id":10,"name":"后台汽水","desc":"每秒回复 10 点生命，持续 30 秒。再次获得时刷新持续时间。","val":1,"level":1,"shape":9,"alias":"血瓶","rule":{"when":"每秒","affects":"持续回复","types":[]},"brief":"每秒回 10 血，持续 30 秒"},{"stat":"learn","id":11,"name":"排练笔记","desc":"拾取晶石获得的经验 +18%。","val":0.18,"level":1,"shape":10,"alias":"青焰","rule":{"when":"拾取","affects":"经验晶石","types":[]},"brief":"经验获取 +18%"},{"stat":"rest","id":13,"name":"休止符","desc":"连续 4 秒不受伤回复 3 点，受伤后重新计时。","val":1,"level":1,"shape":11,"alias":"保温杯 月桂叶","rule":{"when":"无伤","affects":"回复","types":[]},"brief":"4 秒不受伤回 3 血"},{"stat":"chalk","id":14,"name":"灯的星贴","desc":"普攻累计命中 3 次，在目标脚下贴星。踩中或 4 秒后爆开。","val":1,"level":1,"shape":0,"alias":"薄拨片 短匕","rule":{"when":"普攻命中","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"普攻命中 3 次贴星，延迟爆炸"},{"stat":"aperture","id":15,"name":"舞台开幅","desc":"武器专属改装","val":1,"level":1,"shape":5,"alias":"万向支架 旋扣","rule":{"when":"普攻","affects":"武器改装","types":["普通攻击"]},"brief":"武器专属改装"},{"stat":"feather","id":16,"name":"轻量琴包","desc":"冲刺距离 +18%，移速 +5%。","val":0.18,"level":1,"shape":11,"alias":"风羽","rule":{"when":"属性","affects":"生存与移动","types":[]},"brief":"冲刺距离 +18%，移速 +5%"},{"stat":"cable","id":17,"name":"脚边返听","desc":"冲刺起点和落点之间拉出音线，持续 3 秒，电击穿过的敌人。","val":1,"level":2,"shape":7,"alias":"前排手环 骨钉","rule":{"when":"冲刺","affects":"特殊攻击","types":["特殊攻击"]},"brief":"冲刺轨迹留下 3 秒电击音线"},{"stat":"solo","id":18,"name":"独奏邀请函","desc":"普攻命中同一精英或首领 3 次，留下星贴，踩中或 4 秒后爆开。","val":1,"level":1,"shape":3,"alias":"压轴名单 猎魔印","rule":{"when":"首领战","affects":"普攻追击","types":["普通攻击","特殊攻击"]},"brief":"精英/首领命中 3 次贴星爆炸"},{"stat":"thorn","id":19,"name":"啸叫反馈","desc":"受伤时震退半径 70 内的敌人，造成 3 倍伤害。","val":3,"level":2,"shape":10,"alias":"荆棘","rule":{"when":"受伤","affects":"特殊攻击","types":["特殊攻击"]},"brief":"受伤震退周围敌人（3 倍伤害）"},{"stat":"chill","id":20,"name":"冷雾机","desc":"每 3 秒给半径 100 内的敌人叠 1 层冰霜。每层减速 20%，满 4 层清空并冻结 3 秒，首领冻结 1 秒。","val":1,"level":3,"shape":8,"alias":"霜粉 冷气 冰冻","rule":{"when":"定时","affects":"冰霜","types":[]},"brief":"每 3 秒给半径 100 内的敌人叠 1 层冰霜"},{"stat":"pocket","id":21,"name":"糖纸集章","desc":"2 秒内连续拾取 6 枚晶石，拆糖回复 2 点。每次拾取续时。","val":1,"level":1,"shape":9,"alias":"爱音的糖 夜灯","rule":{"when":"拾取","affects":"回复","types":[]},"brief":"2 秒内捡 6 晶石回 2 血"},{"stat":"lastChord","id":22,"name":"尾音拾取器","desc":"每击杀 3 人，从倒下的敌人处向另一名敌人传出一枚大型穿透音符。","val":1,"level":2,"shape":0,"alias":"备用琴弦 铁刃","rule":{"when":"击杀","affects":"飞行物","types":["飞行物"]},"brief":"每杀 3 人发射大型穿透音符"},{"stat":"echo","id":23,"name":"三拍圆舞曲","desc":"每 3 次普攻，第 3 次改为全周斩击或环形发射。","val":1,"level":2,"shape":0,"alias":"双生刃","rule":{"when":"每 3 次普攻","affects":"全周斩或环射","types":["普通攻击","斩击","飞行物"]},"brief":"每 3 次普攻：全周斩/环射"},{"stat":"boom","id":24,"name":"舞台礼炮","desc":"击杀时有 25% 概率在目标位置引发 1.4 倍爆炸。","val":0.25,"level":2,"shape":9,"alias":"火药罐","rule":{"when":"击杀","affects":"特殊攻击","types":["特殊攻击"]},"brief":"击杀 25% 触发 1.4 倍爆炸"},{"stat":"shield","id":25,"name":"隔音耳罩","desc":"立即获得一层护盾，每 12 秒补回，抵挡一次伤害。","val":1,"level":2,"shape":6,"alias":"护符","rule":{"when":"定时","affects":"生存","types":[]},"brief":"获得护盾，每 12 秒补回"},{"stat":"fury","id":26,"name":"最后副歌","desc":"生命低于一半时，普攻速度和全部伤害各 +45%。","val":0.45,"level":2,"shape":4,"alias":"血契","rule":{"when":"属性","affects":"攻速与全部伤害","types":["普通攻击","斩击","飞行物","特殊攻击"]},"brief":"低血时攻速与伤害 +45%"},{"stat":"ram","id":27,"name":"乐奈飞扑","desc":"冲刺穿过敌人时造成 4 倍伤害，每次冲刺对同一敌人只生效一次。","val":4,"level":2,"shape":2,"alias":"影步","rule":{"when":"冲刺","affects":"特殊攻击","types":["特殊攻击"]},"brief":"冲刺穿敌造成 4 倍伤害"},{"stat":"spotlight","id":28,"name":"喵梦的追光","desc":"暴击给目标打光。1 秒后光束落在目标当前位置，造成范围伤害。每秒一次。","val":1,"level":2,"shape":3,"alias":"主唱聚光灯 银冠","rule":{"when":"暴击","affects":"特殊攻击","types":["特殊攻击"]},"brief":"暴击后 1 秒降下追光"},{"stat":"rig","id":29,"name":"私人定制","desc":"立即选择一条尚未获得的进化。7 级时仍可选择剩余分支，两条进化同时生效。","val":1,"level":3,"shape":1,"alias":"个人定制 升降舞台 巨人之手","rule":{"when":"获得时","affects":"额外进化","types":[]},"brief":"立即自选未获得的进化，可同时拥有两条分支"},{"stat":"encorePass","id":30,"name":"安可手环","desc":"每 10 连杀进入 4 秒安可，普攻速度 +28%。连续触发刷新时间。","val":0.28,"level":2,"shape":4,"alias":"应援补给 嗜血","rule":{"when":"连杀","affects":"加速","types":["普通攻击"]},"brief":"每 10 连杀：4 秒攻速 +28%"},{"stat":"smash","id":31,"name":"立希的重拍","desc":"每 5 次普攻，第 5 次伤害翻倍，且必定暴击。","val":1,"level":2,"shape":7,"alias":"破阵","rule":{"when":"普攻","affects":"普攻伤害","types":["普通攻击"]},"brief":"每 5 次普攻翻倍并必暴击"},{"stat":"tape","id":32,"name":"旧录音带","desc":"记录最近 3 次伤害类型，间隔 0.12 秒。冲刺后按原顺序回放斩击、穿透音或爆炸。","val":1,"level":2,"shape":11,"alias":"双踩踏板 狂舞","rule":{"when":"命中录音","affects":"冲刺回放","types":["斩击","飞行物","特殊攻击"]},"brief":"记录 3 次伤害，冲刺回放"},{"stat":"patch","id":33,"name":"星座接线板","desc":"每 5 秒在近敌处贴星，踩中或 4 秒后爆开。相邻星贴连线通电。","val":1,"level":2,"shape":0,"alias":"真空管音箱 黑钢","rule":{"when":"星贴","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每 5 秒贴星，相邻连线通电"},{"stat":"plate","id":34,"name":"爱音的钢板","desc":"每次受伤减少 10 点，拾取后角色周围出现粉色特效。","val":10,"level":3,"shape":6,"alias":"金刚甲","rule":{"when":"属性","affects":"生存与移动","types":[]},"brief":"每次受伤 -10，附粉色特效"},{"stat":"followSpot","id":35,"name":"迟到的灯光师","desc":"每 3 秒在附近最密集的敌群上方投下聚光灯，延迟造成 3 倍范围伤害。","val":1,"level":2,"shape":10,"alias":"灯的陨石 流星","rule":{"when":"定时","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每 3 秒在敌群降下聚光灯"},{"stat":"wave","id":36,"name":"裂空和弦","desc":"每次普攻向前发射 3 道穿透音波，每道造成 83% 伤害。","val":1,"level":3,"shape":0,"alias":"裂空","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"普攻发射 3 道穿透音波（83%）"},{"stat":"fan","id":37,"name":"八方拨片","desc":"每拍射出四枚拨片，0.165 秒后从空隙再射四枚。整组随节拍旋转。","val":1,"level":3,"shape":10,"alias":"万刃","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"每拍两轮拨片，整组旋转"},{"stat":"zap","id":38,"name":"舞台短路","desc":"每次普攻引发连锁闪电，最多击中 7 名敌人，每跳造成 87% 伤害。","val":1,"level":3,"shape":8,"alias":"雷葬","rule":{"when":"普攻","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"普攻连锁闪电，最多 7 目标"},{"stat":"orbit","id":39,"name":"环形演台","desc":"普攻改为全周斩或环射，攻击半径 +22%，另有三道环绕光刃持续斩击。","val":1,"level":3,"shape":5,"alias":"日轮","rule":{"when":"普攻","affects":"全周攻击＋环绕斩击","types":["普通攻击","斩击","飞行物"]},"brief":"普攻全周/环射，半径 +22%，附光刃"},{"stat":"ticket","id":40,"name":"双人入场券","desc":"立即获得 2 次刷新，每次刷新回复 8 点生命。","val":1,"level":1,"shape":12,"alias":"半张戏票","rule":{"when":"获得或刷新","affects":"补给","types":[]},"brief":"获得 2 次刷新，每次回 8 血"},{"stat":"spring","id":41,"name":"发条节拍器","desc":"累计移动 130 距离后亮星，下次普攻必定暴击。","val":1,"level":1,"shape":13,"alias":"上弦钥匙","rule":{"when":"移动蓄力","affects":"普攻必暴击","types":["普通攻击"]},"brief":"移动 130 距离，下次普攻必暴击"},{"stat":"labeler","id":42,"name":"首演签名","desc":"首次普攻击中每个敌人时签名，下一次非普攻命中撕掉签名并引爆，造成更高伤害。","val":1,"level":2,"shape":14,"alias":"开场独奏 海盐","rule":{"when":"普攻命中","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"首次普攻标记，下次非普攻引爆"},{"stat":"tooth","id":43,"name":"谢幕手势","desc":"命中后，剩余生命低于 28% 的普通敌人立即退场。","val":1,"level":2,"shape":15,"alias":"缺口牙","rule":{"when":"命中","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"命中后，低血普通敌人立即退场"},{"stat":"wax","id":44,"name":"焰火脚印","desc":"移动时留下持续 2 秒的火花，灼伤经过的敌人。","val":1,"level":1,"shape":16,"alias":"滴蜡","rule":{"when":"移动","affects":"特殊攻击","types":["特殊攻击"]},"brief":"移动留下 2 秒灼烧火花"},{"stat":"bell","id":45,"name":"放学铃","desc":"每达成 15 连杀，吸收全图经验晶石。","val":1,"level":2,"shape":17,"alias":"引路铃","rule":{"when":"连杀","affects":"吸收经验","types":[]},"brief":"每 15 连杀吸收全图经验"},{"stat":"shard","id":46,"name":"碎裂拨片","desc":"冲刺起步时向身后扇形射出 5 枚碎片。","val":1,"level":1,"shape":18,"alias":"碎瓷片","rule":{"when":"冲刺","affects":"飞行物","types":["飞行物"]},"brief":"冲刺时向身后射出 5 枚碎片"},{"stat":"pendulum","id":47,"name":"切分节奏","desc":"奇数次普攻造成 75% 伤害，偶数次造成 200% 伤害。","val":1,"level":1,"shape":19,"alias":"偏心锤","rule":{"when":"普攻","affects":"普攻伤害","types":["普通攻击"]},"brief":"奇数普攻 75%，偶数 200%"},{"stat":"root","id":48,"name":"月之森花盆","desc":"站定 3 秒后，每秒回复 5 点生命，移动后重新计时。","val":1,"level":1,"shape":20,"alias":"盆栽","rule":{"when":"定时","affects":"生存","types":[]},"brief":"站定 3 秒后每秒回 5 血"},{"stat":"shell","id":49,"name":"候场通道","desc":"受伤时立刻重置冲刺冷却，无敌时间延长 0.5 秒。","val":1,"level":1,"shape":21,"alias":"空蝉壳","rule":{"when":"受伤","affects":"冲刺与无敌","types":[]},"brief":"受伤重置冲刺，无敌 +0.5 秒"},{"stat":"needle","id":50,"name":"追光指针","desc":"每次普攻朝视野内最远的敌人发射一枚大型高亮穿透针，伤害更高。","val":1,"level":2,"shape":22,"alias":"磁针","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"普攻射最远敌人一枚穿透针"},{"stat":"advance","id":51,"name":"预支演出费","desc":"立即随机获得 4 件不同道具。接下来 3 次经验升级只回复 10 点生命，首领奖励不受影响。","val":1,"level":2,"shape":23,"alias":"通宵排练 血橙","rule":{"when":"获得","affects":"预支道具","types":[]},"brief":"得 4 件道具，之后 3 次经验升级仅回血，保留首领奖励"},{"stat":"mix","id":52,"name":"拼接母带","desc":"同一敌人 2 秒内先后受两类伤害，触发混音爆破。同一目标冷却 1 秒。","val":1,"level":1,"shape":24,"alias":"三连音 缝线","rule":{"when":"交替命中","affects":"特殊攻击","types":["斩击","飞行物","特殊攻击"]},"brief":"同目标 2 秒内受两类伤害引爆"},{"stat":"pear","id":53,"name":"冰镇汽水","desc":"每 3 次普攻对命中目标叠一层冰霜。","val":1,"level":2,"shape":25,"alias":"冻梨","rule":{"when":"普攻命中","affects":"冻结","types":["普通攻击"]},"brief":"每 3 次普攻叠冰霜"},{"stat":"mirror","id":54,"name":"排练镜","desc":"冲刺起点留下 3 秒分身，模仿普攻并造成 80% 伤害，不增加普攻次数。","val":1,"level":2,"shape":26,"alias":"镜中客","rule":{"when":"冲刺后普攻","affects":"复制斩击或飞行物","types":["普通攻击","斩击","飞行物"]},"brief":"冲刺留下分身模仿普攻（80%）"},{"stat":"sling","id":55,"name":"光滑的石头","desc":"每拾取 5 枚晶石，在脚下放置一张星贴。离开后踩回或 4 秒后爆开。","val":1,"level":2,"shape":27,"alias":"应援弹弓 · 晶石弹弓","rule":{"when":"拾取","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每拾取 5 枚晶石在脚下放置星贴"},{"stat":"moth","id":56,"name":"追光灯蛾","desc":"灯蛾环绕角色，每 0.56 秒朝附近敌人吐出火星。","val":1,"level":2,"shape":28,"alias":"小灯蛾","rule":{"when":"定时","affects":"飞行物","types":["飞行物"]},"brief":"灯蛾环绕，每 0.56 秒吐火"},{"stat":"prism","id":57,"name":"棱镜灯球","desc":"普攻附送一枚弹丸。飞行物首次命中时分裂两枚，分裂弹不能再分裂。","val":1,"level":2,"shape":29,"alias":"折光镜","rule":{"when":"普攻＋弹丸命中","affects":"飞行物分裂","types":["普通攻击","飞行物"]},"brief":"普攻附弹丸，首次命中分裂两枚"},{"stat":"lifeCoin","id":58,"name":"安可券","desc":"首次受到致命伤时回复一半生命，获得 2 秒无敌并震退周围敌人。无法抵挡达摩克里斯之剑的处决。","val":1,"level":2,"shape":30,"alias":"偿命钱","rule":{"when":"致命伤","affects":"特殊攻击","types":["特殊攻击"]},"brief":"致命伤回一半血并无敌 2 秒"},{"stat":"wish","id":59,"name":"点歌单","desc":"此后每次升级可免费刷新一次。","val":1,"level":2,"shape":31,"alias":"许愿骨","rule":{"when":"升级","affects":"免费刷新","types":[]},"brief":"每次升级免费刷新一次"},{"stat":"parry","id":60,"name":"返听音箱","desc":"普攻弹回攻击范围内的敌弹，反弹后可穿透并造成 3 倍伤害。","val":1,"level":2,"shape":32,"alias":"捕风网","rule":{"when":"普攻","affects":"弹返飞行物","types":["普通攻击","飞行物"]},"brief":"普攻弹回敌弹并穿透（3 倍伤害）"},{"stat":"well","id":61,"name":"舞台涡流","desc":"每 5 秒制造引力场，牵引非首领敌人，2.1 秒后爆炸。","val":1,"level":2,"shape":33,"alias":"引力井","rule":{"when":"定时","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每 5 秒生成引力场，2.1 秒后爆炸"},{"stat":"ice","id":62,"name":"冰裂音","desc":"每 3 次普攻命中使目标减速，命中减速或冻结目标引发碎冰溅射。","val":1,"level":2,"shape":34,"alias":"冰裂纹","rule":{"when":"命中减速或冻结目标","affects":"特殊攻击","types":["普通攻击","斩击","飞行物","特殊攻击"]},"brief":"每 3 次命中减速；打减速目标溅射"},{"stat":"briar","id":63,"name":"荆棘面具","desc":"每 2 秒从地面突起一圈更大范围的棘刺，受伤时额外释放一次。","val":1,"level":2,"shape":35,"alias":"倒刺藤","rule":{"when":"定时或受伤","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每 2 秒或受伤释放大范围棘刺"},{"stat":"glass","id":64,"name":"玻璃舞台","desc":"全部伤害 +65%，受到的伤害 +20%。","val":1,"level":2,"shape":36,"alias":"玻璃心","rule":{"when":"属性","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"伤害 +65%，受到伤害 +20%"},{"stat":"jar","id":65,"name":"后台储水罐","desc":"每积攒 12 点溢出治疗，换取一层护盾。","val":1,"level":2,"shape":37,"alias":"饱食罐","rule":{"when":"溢出治疗","affects":"防护","types":[]},"brief":"每 12 点溢出治疗换 1 层护盾"},{"stat":"drum","id":66,"name":"加速鼓点","desc":"每 4 次普攻后，普攻速度 +45%，持续 2 秒。","val":1,"level":2,"shape":38,"alias":"回音鼓","rule":{"when":"每 4 次普攻","affects":"普攻加速","types":["普通攻击"]},"brief":"每 4 次普攻：攻速 +45%，持续 2 秒"},{"stat":"saw","id":67,"name":"月蚀黑胶","desc":"每次普攻掷出一张穿透唱片，射程更远，回旋时可以再次命中，特效为旋转唱片。","val":1,"level":3,"shape":39,"alias":"月蚀锯","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"普攻掷出可回旋的穿透唱片"},{"stat":"ray","id":68,"name":"灯的望远镜","desc":"每次普攻向前射出一颗星星，沿途留下持续造成伤害的星光拖尾。","val":1,"level":3,"shape":40,"alias":"星轨追光 · 星轨尺","rule":{"when":"普攻","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"普攻射出星星，拖尾持续造成伤害"},{"stat":"garden","id":69,"name":"月之森花园","desc":"每次普攻在射程末端种花，0.55 秒后向八方射出穿透花瓣。","val":1,"level":3,"shape":41,"alias":"暗花园","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"普攻在末端种花，0.55 秒后爆射"},{"stat":"flint","id":70,"name":"冷焰喷口","desc":"每 3 次普攻点燃 2 秒，每秒造成 1 倍攻击力伤害。重复点燃刷新时间，满 5 层爆炸造成 5 倍范围伤害。","val":1,"level":2,"shape":16,"alias":"火绒","rule":{"when":"普攻命中","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"每 3 次普攻点燃，满 5 层爆炸"},{"stat":"scale","id":71,"name":"紫雾灯","desc":"每 3 次普攻施毒 3 秒，每层每秒造成 0.5 倍攻击力伤害，最多 10 层。","val":1,"level":2,"shape":21,"alias":"蛇鳞","rule":{"when":"普攻命中","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"每 3 次普攻叠毒，每层每秒 0.5 倍"},{"stat":"tack","id":72,"name":"延时礼花","desc":"冲刺起点留下礼花，0.55 秒后爆炸，造成 2.3 倍伤害。","val":1,"level":1,"shape":35,"alias":"铁蒺藜","rule":{"when":"冲刺","affects":"特殊攻击","types":["特殊攻击"]},"brief":"冲刺留下 0.55 秒爆炸礼花"},{"stat":"returnPick","id":73,"name":"回收拨片","desc":"每两拍向身后掷出回旋拨片，飞回时可以再次命中。","val":1,"level":1,"shape":22,"alias":"背向音箱 空弦","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"每两拍向后掷出回旋拨片"},{"stat":"rabbit","id":74,"name":"快速换场","desc":"冲刺起步后 1 秒内，移动速度提高 50%。","val":0.5,"level":1,"shape":2,"alias":"兔脚","rule":{"when":"冲刺","affects":"移速","types":[]},"brief":"冲刺后 1 秒移速 +50%"},{"stat":"raincoat","id":75,"name":"露天雨衣","desc":"敌方弹丸造成的伤害减少 8 点。","val":1,"level":1,"shape":6,"alias":"雨披","rule":{"when":"属性","affects":"生存与移动","types":[]},"brief":"敌方弹丸伤害 -8"},{"stat":"beacon","id":76,"name":"加演通行证","desc":"每击杀一名精英额外获得 2.625 经验，每击杀 3 名精英获得一次刷新。","val":1,"level":1,"shape":17,"alias":"提灯","rule":{"when":"击杀精英","affects":"经验与刷新","types":[]},"brief":"精英经验 +2.625，每 3 精英获刷新"},{"stat":"whistle","id":77,"name":"开场哨","desc":"冲刺时发射一枚追踪音符。","val":1,"level":1,"shape":31,"alias":"狼哨","rule":{"when":"冲刺","affects":"飞行物","types":["飞行物"]},"brief":"冲刺时发射追踪音符"},{"stat":"fish","id":78,"name":"串联音轨","desc":"普攻附带穿透箭。穿透弹每穿过一敌增伤 20%，最高翻倍。","val":1,"level":1,"shape":42,"alias":"鱼骨","rule":{"when":"普攻＋穿透","affects":"飞行物增伤","types":["普通攻击","飞行物"]},"brief":"普攻附穿透箭，每穿 1 敌 +20%"},{"stat":"swift","id":79,"name":"巡演步伐","desc":"连续移动 2 秒后普攻速度 +35%，停下即失效。","val":1,"level":1,"shape":28,"alias":"燕尾","rule":{"when":"属性","affects":"普攻速度","types":["普通攻击"]},"brief":"连续移动 2 秒攻速 +35%"},{"stat":"rod","id":80,"name":"导电琴线","desc":"每 5 次普攻释放电流，最多跳跃命中 5 名敌人。","val":1,"level":1,"shape":8,"alias":"避雷针","rule":{"when":"普攻","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"每 5 次普攻释放连锁电流"},{"stat":"horn","id":81,"name":"应援号角","desc":"每达成 10 连杀，下次普攻伤害翻倍。","val":1,"level":1,"shape":27,"alias":"角笛","rule":{"when":"连杀","affects":"普攻伤害","types":["普通攻击"]},"brief":"每 10 连杀，下次普攻翻倍"},{"stat":"sand","id":82,"name":"素世的标记","desc":"普攻命中后，目标接下来 2 秒受到的伤害 +25%。","val":1,"level":1,"shape":14,"alias":"砂纸","rule":{"when":"普攻命中","affects":"易伤","types":["普通攻击"]},"brief":"普攻命中后，目标易伤 +25%（2 秒）"},{"stat":"fog","id":83,"name":"远场监听","desc":"远程普攻飞行物大小和斩击范围 +12%，对距离超过 65 的敌人增伤 30%。","val":1,"level":1,"shape":3,"alias":"雾灯","rule":{"when":"属性","affects":"普攻范围与远距伤害","types":["普通攻击","斩击","飞行物","特殊攻击"]},"brief":"普攻范围 +12%，远距伤害 +30%"},{"stat":"page","id":84,"name":"灯的手记","desc":"升级时回复 18 点生命。","val":1,"level":1,"shape":12,"alias":"残页","rule":{"when":"升级","affects":"回复生命","types":[]},"brief":"升级时回复 18 血"},{"stat":"mat","id":85,"name":"防滑地垫","desc":"站定 1 秒后，每秒弹回 60 范围内所有敌弹。","val":1,"level":2,"shape":30,"alias":"固定话筒架 石膏","rule":{"when":"站定","affects":"弹返","types":["飞行物"]},"brief":"站定 1 秒后每秒弹回周围敌弹"},{"stat":"starSnack","id":86,"name":"睦的大黄瓜","desc":"每 10 秒召唤一根巨大的黄瓜，在身前往返横扫两次，每次造成 5 倍伤害。","val":1,"level":2,"shape":23,"alias":"睦的野餐盒 睦的黄瓜卷 粗盐饼","rule":{"when":"定时","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每 10 秒在身前横扫两次，每次 5 倍伤害"},{"stat":"ribbon","id":87,"name":"红色发带","desc":"受伤后普攻速度 +45%，持续 3 秒。","val":1,"level":1,"shape":43,"alias":"红缎带","rule":{"when":"属性","affects":"普攻速度","types":["普通攻击"]},"brief":"受伤后攻速 +45%，持续 3 秒"},{"stat":"top","id":88,"name":"转台踏板","desc":"冲刺结束后，下一次普攻改为全周斩击或环射。","val":1,"level":1,"shape":39,"alias":"陀螺","rule":{"when":"冲刺后普攻","affects":"全周斩或环射","types":["普通攻击","斩击","飞行物"]},"brief":"冲刺后下次普攻全周斩/环射"},{"stat":"pipes","id":89,"name":"三声部","desc":"每 5 次普攻向前射出 3 枚穿透音符。","val":1,"level":1,"shape":18,"alias":"骨笛","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"每 5 次普攻射出 3 枚穿透音符"},{"stat":"piston","id":90,"name":"回弹踏板","desc":"每击杀一名敌人，当前冲刺冷却减少 0.04 秒。","val":1,"level":1,"shape":7,"alias":"活塞","rule":{"when":"击杀","affects":"冲刺冷却","types":[]},"brief":"每击杀 -0.04 秒冲刺冷却"},{"stat":"chipBank","id":91,"name":"余票","desc":"每保留一次普通刷新，全部伤害 +7%，最高 +35%。","val":1,"level":1,"shape":30,"alias":"筹码","rule":{"when":"属性","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"每保留 1 次刷新伤害 +7%（最高 35%）"},{"stat":"anchor","id":92,"name":"满场应援","desc":"半径 90 内至少有 5 名敌人时，全部伤害 +35%。","val":1,"level":1,"shape":44,"alias":"锚链","rule":{"when":"属性","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"周围 5 名敌人时伤害 +35%"},{"stat":"bronze","id":93,"name":"月之森校徽","desc":"每次升级获得一层护盾。","val":1,"level":1,"shape":26,"alias":"青铜镜","rule":{"when":"升级","affects":"护盾","types":[]},"brief":"每次升级获得护盾"},{"stat":"thumb","id":94,"name":"高速拾音器","desc":"飞行物速度 +30%，每次普攻额外向前发射一枚弹丸。","val":1,"level":1,"shape":5,"alias":"拇指环","rule":{"when":"普攻＋弹速","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"弹速 +30%，普攻多射 1 枚弹丸"},{"stat":"spare","id":95,"name":"拷贝磁带","desc":"自动录下最近的伤害类型。每捡 6 枚晶石，回放最新一格，不消耗录音。","val":1,"level":1,"shape":20,"alias":"课间麦片 燕麦","rule":{"when":"拾取","affects":"录音回放","types":["斩击","飞行物","特殊攻击"]},"brief":"每捡 6 晶石回放最新录音"},{"stat":"hush","id":96,"name":"消音棉","desc":"冲刺时抹去身边敌弹，每抹去一枚都在原处炸响。","val":1,"level":1,"shape":29,"alias":"轻步舞鞋 纸鸢","rule":{"when":"冲刺","affects":"消弹","types":["特殊攻击"]},"brief":"冲刺消除敌弹并原地炸响"},{"stat":"dice","id":97,"name":"即兴变奏","desc":"每次普攻随机造成 75%～175% 伤害。","val":1,"level":1,"shape":45,"alias":"磨损的骰子","rule":{"when":"普攻","affects":"普攻伤害","types":["普通攻击"]},"brief":"每次普攻随机 75%～175% 伤害"},{"stat":"awl","id":98,"name":"海铃的破甲弦","desc":"对重甲、护卫和精英增伤 50%。","val":1,"level":1,"shape":0,"alias":"穿甲锥","rule":{"when":"属性","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"对重甲、护卫、精英伤害 +50%"},{"stat":"stamp","id":99,"name":"后台印章","desc":"每击杀 6 人，在最后一名敌人的位置贴星，4 秒后爆开。","val":1,"level":1,"shape":46,"alias":"七拍礼炮 骨牌","rule":{"when":"击杀","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每击杀 6 人贴星爆炸"},{"stat":"aid","id":100,"name":"保健室药箱","desc":"受伤后若生命不足 35%，立即回复 35 点，冷却 45 秒。","val":1,"level":1,"shape":9,"alias":"急救包","rule":{"when":"定时","affects":"生存","types":[]},"brief":"低血受伤回复 35，冷却 45 秒"},{"stat":"wallClock","id":101,"name":"羽丘挂钟","desc":"连杀保留时间延长 2 秒，每达成 20 连杀回复 2 点生命。","val":1,"level":1,"shape":19,"alias":"铜摆钟","rule":{"when":"连杀","affects":"回复生命","types":[]},"brief":"连杀窗口 +2 秒；20 连杀回 2 血"},{"stat":"plague","id":102,"name":"紫雾扩散器","desc":"普攻命中叠 1 层毒，每层每秒造成 0.5 倍攻击力伤害，最多 10 层。带毒敌人死亡时传染附近敌人。","val":1,"level":2,"shape":9,"alias":"瘟疫瓶","rule":{"when":"普攻命中","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"普攻叠毒，最多 10 层，击杀传染"},{"stat":"furnace","id":103,"name":"炽热音箱","desc":"每次普攻点燃目标，每秒造成 1 倍攻击力伤害，满 5 层爆炸造成 5 倍范围伤害。对燃烧目标的暴击伤害 +50%。","val":1,"level":2,"shape":16,"alias":"炉心","rule":{"when":"普攻命中","affects":"特殊攻击＋暴击强化","types":["普通攻击","斩击","飞行物","特殊攻击"]},"brief":"普攻点燃；燃烧目标暴击伤害 +50%"},{"stat":"reed","id":104,"name":"双声道","desc":"每 2 次普攻向左右各发出一道穿透音波。","val":1,"level":2,"shape":42,"alias":"双簧","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"每 2 次普攻左右各一发穿透音波"},{"stat":"voltBoot","id":105,"name":"带电脚灯","desc":"冲刺结束时释放闪电，最多跳跃命中 6 名敌人。","val":1,"level":2,"shape":2,"alias":"闪电靴","rule":{"when":"冲刺","affects":"特殊攻击","types":["特殊攻击"]},"brief":"冲刺结束释放连锁闪电"},{"stat":"hive","id":106,"name":"应援蜂群","desc":"每击杀 5 名敌人，发射两枚追踪弹。","val":1,"level":2,"shape":47,"alias":"蜂箱","rule":{"when":"击杀","affects":"飞行物","types":["飞行物"]},"brief":"每击杀 5 人发射 2 枚追踪弹"},{"stat":"relay","id":107,"name":"错接的插头","desc":"飞行物首次命中向另一目标折射半伤音符，冷却 0.3 秒。分裂弹与折射弹除外。","val":1,"level":2,"shape":10,"alias":"焰火发射器 鬼火","rule":{"when":"飞行物命中","affects":"跳弹","types":["飞行物"]},"brief":"飞行物首次命中折射音符（50%）"},{"stat":"buckler","id":108,"name":"旋转镲片","desc":"两面镲片绕身旋转，接触敌弹时将其挡下。","val":1,"level":2,"shape":6,"alias":"铁幕","rule":{"when":"敌方飞行物","affects":"防护","types":[]},"brief":"旋转镲片持续挡下敌弹"},{"stat":"stopwatch","id":109,"name":"排练暂停键","desc":"受伤时给普通敌人叠一层冰霜。","val":1,"level":2,"shape":19,"alias":"倒转沙漏","rule":{"when":"受伤","affects":"冻结","types":[]},"brief":"受伤给普通敌人叠冰霜"},{"stat":"shrapnel","id":110,"name":"碎镜舞台","desc":"破盾或受伤时，向四周射出 12 枚碎片。","val":1,"level":2,"shape":35,"alias":"破片甲","rule":{"when":"受击","affects":"飞行物","types":["飞行物"]},"brief":"破盾或受伤时射出 12 枚碎片"},{"stat":"bounty","id":111,"name":"海铃的委托","desc":"基础攻击力 +4，每击杀一名精英再 +2，最多追加 12 次。","val":1,"level":2,"shape":12,"alias":"猎手契约","rule":{"when":"属性","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"攻击 +4；每杀精英 +2（最多 12 次）"},{"stat":"turret","id":112,"name":"自动节拍机","desc":"冲刺终点放置一台自动发射穿透弹的装置，持续 4 秒。","val":1,"level":2,"shape":48,"alias":"石像鬼","rule":{"when":"冲刺","affects":"飞行物","types":["飞行物"]},"brief":"冲刺终点部署自动炮台 4 秒"},{"stat":"cinder","id":113,"name":"三色烟火","desc":"每 3 次普攻发射三枚烟火，命中或飞至终点后爆炸，射程更远、爆炸范围更大。","val":1,"level":2,"shape":10,"alias":"星火袋","rule":{"when":"普攻","affects":"飞行物与爆炸","types":["普通攻击","飞行物","特殊攻击"]},"brief":"每 3 次普攻发射 3 枚爆炸烟火"},{"stat":"winch","id":114,"name":"舞台绞盘","desc":"冲刺结束时拉近周围非首领敌人，随后引爆落点。","val":1,"level":2,"shape":44,"alias":"绞盘","rule":{"when":"冲刺","affects":"特殊攻击","types":["特殊攻击"]},"brief":"冲刺结束拉近敌人并引爆"},{"stat":"redline","id":115,"name":"红灯警报","desc":"生命不足一半时，每 3 秒震退近敌并将其减速。","val":1,"level":2,"shape":4,"alias":"逆境渐强 赤潮","rule":{"when":"低生命","affects":"特殊攻击","types":["特殊攻击"]},"brief":"低血每 3 秒震退并减速近敌"},{"stat":"capacitor","id":116,"name":"蓄电贝斯","desc":"累计暴击 5 次，释放一次环形电击。","val":1,"level":2,"shape":8,"alias":"电容","rule":{"when":"暴击","affects":"特殊攻击","types":["特殊攻击"]},"brief":"累计 5 次暴击释放环形电击"},{"stat":"safety","id":117,"name":"临时休演","desc":"护盾破裂或受伤时，清空附近敌弹并给普通怪叠一层冰霜。冷却 6 秒。","val":1,"level":2,"shape":12,"alias":"长演纪念章 遗嘱","rule":{"when":"破盾或受伤","affects":"消弹","types":[]},"brief":"破盾或受伤清弹叠冰霜，冷却 6 秒"},{"stat":"spareLife","id":118,"name":"乐奈的纸箱","desc":"生命低于 40% 时，站定 1 秒获得护盾。冷却 15 秒。","val":1,"level":2,"shape":24,"alias":"乐奈的猫耳 九命线","rule":{"when":"低生命","affects":"护盾","types":[]},"brief":"低血站定 1 秒获得护盾，冷却 15 秒"},{"stat":"switcher","id":119,"name":"双轨推子","desc":"开场干声，普攻伤害 +25%。冲刺切换湿声，非普攻伤害 +25%。再次冲刺切回。","val":1,"level":2,"shape":49,"alias":"平衡调音台 天平","rule":{"when":"冲刺切换","affects":"强化","types":["普通攻击","斩击","飞行物","特殊攻击"]},"brief":"冲刺切换干/湿声，对应伤害 +25%"},{"stat":"flashback","id":120,"name":"照片底片","desc":"普攻累计命中 4 次时，拍下目标。0.6 秒后在原地和它的新位置各爆破一次。","val":1,"level":2,"shape":34,"alias":"地板裂响 裂缝","rule":{"when":"普攻命中","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"4 次普攻命中后，0.6 秒后双爆"},{"stat":"hound","id":121,"name":"后台猎犬","desc":"每秒扑击附近最近的敌人，造成 1.85 倍伤害。","val":1,"level":2,"shape":50,"alias":"猎犬","rule":{"when":"定时","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每秒扑击附近敌人（1.85 倍）"},{"stat":"chime","id":122,"name":"花咲川风铃","desc":"每 4 秒清除附近敌弹，每消除一枚回复 1 点生命，最多回复 6 点。","val":1,"level":2,"shape":17,"alias":"瓷风铃","rule":{"when":"敌方飞行物","affects":"防护","types":[]},"brief":"每 4 秒清弹，每枚回 1 血（最多 6）"},{"stat":"lantern","id":123,"name":"幽光应援棒","desc":"每击杀 8 名敌人，下一次普攻发射 5 枚追踪弹。","val":1,"level":2,"shape":37,"alias":"吸魂灯","rule":{"when":"击杀后普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"每击杀 8 人，下次普攻 5 枚追踪弹"},{"stat":"guillotine","id":124,"name":"素世的裁剪","desc":"每 8 秒剪击 9 次，每次锁定范围内生命比例最低的敌人，造成 2.5 倍斩击伤害。","val":1,"level":2,"shape":7,"alias":"断头台","rule":{"when":"定时","affects":"斩击","types":["斩击"]},"brief":"每 8 秒剪击 9 次，优先残血（2.5 倍）"},{"stat":"delay","id":125,"name":"延迟踏板","desc":"每 3 次普攻后，在原地延迟复制这次攻击，威力 85%，不增加普攻次数。","val":1,"level":2,"shape":1,"alias":"厚重拨片 铅手套","rule":{"when":"普攻","affects":"延时复制","types":["普通攻击"]},"brief":"每 3 次普攻延时复制（85%）"},{"stat":"wine","id":126,"name":"浓缩咖啡","desc":"冲刺起步后 2 秒内暴击率 +35 个百分点。","val":1,"level":2,"shape":9,"alias":"烈酒","rule":{"when":"属性","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"冲刺后 2 秒暴击率 +35%"},{"stat":"snap","id":127,"name":"快速拨弦","desc":"冲刺结束时重置普攻冷却，下次普攻伤害翻倍。","val":1,"level":2,"shape":0,"alias":"弹簧刀","rule":{"when":"冲刺结束","affects":"普攻伤害","types":["普通攻击"]},"brief":"冲刺结束重置普攻，下次伤害翻倍"},{"stat":"cat","id":128,"name":"猫眼追光","desc":"暴击后从目标身后射出 3 枚穿透光刺，冷却 0.5 秒。","val":1,"level":2,"shape":3,"alias":"猫眼","rule":{"when":"暴击","affects":"飞行物","types":["飞行物"]},"brief":"暴击后射出 3 枚穿透光刺"},{"stat":"gate","id":129,"name":"降噪门","desc":"每 3 秒展开 1 秒屏障。消除的敌弹变成追踪音符，最多 6 枚。","val":1,"level":2,"shape":26,"alias":"守夜面具 守夜人","rule":{"when":"定时","affects":"消弹反击","types":["飞行物"]},"brief":"每 3 秒屏障，消弹转为追踪音符"},{"stat":"rain","id":130,"name":"星落舞台","desc":"每次普攻锁定附近最多 4 个目标，短暂延迟后在各自脚下爆炸。","val":1,"level":3,"shape":51,"alias":"天剑雨","rule":{"when":"普攻","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"普攻锁定 4 个目标延迟爆炸"},{"stat":"poles","id":131,"name":"双臂灯架","desc":"每次普攻生成两道旋转光臂，持续斩击沿途敌人。","val":1,"level":3,"shape":49,"alias":"两极","rule":{"when":"普攻","affects":"斩击","types":["普通攻击","斩击"]},"brief":"每次普攻生成 2 道旋转光臂"},{"stat":"harp","id":132,"name":"祥子的和弦","desc":"每次普攻弹出 4 枚自动追踪敌人的音符。","val":1,"level":3,"shape":52,"alias":"猎魂琴","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"每次普攻弹出 4 枚追踪音符"},{"stat":"quake","id":133,"name":"立希的强拍","desc":"每次普攻沿前方连续引爆四处地面，每处造成 118% 伤害。","val":1,"level":3,"shape":7,"alias":"地脉锤","rule":{"when":"普攻","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"每次普攻沿前方引爆 4 处"},{"stat":"crossfire","id":134,"name":"十字追光","desc":"每次普攻在最近敌人的位置向四个方向发射穿透星芒。","val":1,"level":3,"shape":10,"alias":"十字星","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"在最近敌人处四向发射穿透星芒"},{"stat":"butterfly","id":135,"name":"假面蝶舞","desc":"每次普攻放出 4 枚穿透蝶刃，沿弧线飞行。","val":1,"level":3,"shape":28,"alias":"冥蝶","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"每次普攻放出 4 枚穿透蝶刃"},{"stat":"rewind","id":136,"name":"倒带重演","desc":"每次普攻后再以 150% 威力普攻一次。独立计数并触发道具，每次只重演一次。","val":1,"level":3,"shape":53,"alias":"逆时针","rule":{"when":"普通攻击","affects":"额外普通攻击","types":["普通攻击","斩击","飞行物"]},"brief":"每次普攻后再重演一次（150%）"},{"stat":"beatGain","id":137,"name":"节拍校准","desc":"普通攻击直接伤害 +30%。附带的音波、爆炸等不获得这项加成。","val":0.3,"level":2,"shape":54,"alias":"","rule":{"when":"强化","affects":"普通攻击","types":["普通攻击"]},"brief":"普攻直接伤害 +30%"},{"stat":"cutGain","id":138,"name":"锋利拨片","desc":"斩击伤害 +18%，包括琴身、鼓棒、剪切线和旋转光臂。","val":0.18,"level":2,"shape":55,"alias":"","rule":{"when":"强化","affects":"斩击","types":["斩击"]},"brief":"斩击伤害 +18%"},{"stat":"shotGain","id":139,"name":"远场扩声","desc":"飞行物伤害 +25%，包括投石、音符、黄瓜和道具弹丸。","val":0.25,"level":2,"shape":56,"alias":"","rule":{"when":"强化","affects":"飞行物","types":["飞行物"]},"brief":"飞行物伤害 +25%"},{"stat":"stageGain","id":140,"name":"特效控台","desc":"特殊攻击伤害 +40%，包括碎石溅射、雷电和爆炸，不影响固定元素伤害。","val":0.4,"level":2,"shape":57,"alias":"","rule":{"when":"强化","affects":"特殊攻击","types":["特殊攻击"]},"brief":"特殊攻击伤害 +40%"},{"stat":"fundamentals","id":141,"name":"回归基本功","desc":"仅在本局没拿过Ⅲ、Ⅳ级道具时出现。已有和新获得的Ⅰ、Ⅱ级道具效果 ×3，此后只出Ⅰ、Ⅱ级。","val":1,"level":4,"shape":58,"alias":"","rule":{"when":"升级","affects":"强化低阶道具","types":[]},"brief":"Ⅰ、Ⅱ级效果 ×3，此后只出Ⅰ、Ⅱ级"},{"stat":"training","id":142,"name":"锻体","desc":"此后升级改为选择永久属性，不再获得道具。首领奖励从吸血（每 100 伤害回复 1.5～4.5 点）、减伤（4.5～12 点）和冲刺冷却减少（0.75～1.5 秒）中抽取。","val":1,"level":4,"shape":59,"alias":"","rule":{"when":"升级","affects":"锻体","types":[]},"brief":"升级和首领奖励改为选择永久属性"},{"stat":"damocles","id":143,"name":"达摩克里斯之剑","desc":"此后每次升级连续选择两次。每次实际扣血有 3% 概率被处决，只有春秋蝉可以救回。","val":1,"level":4,"shape":60,"alias":"","rule":{"when":"双重奖励","affects":"致命风险","types":[]},"brief":"每次升级选两次；扣血有 3% 概率即死，仅春秋蝉能救回"},{"stat":"panda","id":144,"name":"熊猫","desc":"每 20 秒无敌 4 秒，巨熊猫砸落在脚下，对半径 160 内的敌人造成 40 倍伤害。","val":1,"level":4,"shape":61,"alias":"","rule":{"when":"无敌","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每 20 秒无敌 4 秒并砸落（40 倍）"},{"stat":"cicada","id":145,"name":"春秋蝉","desc":"死亡时消耗一只春秋蝉，带着其余全部道具满血回到本局第一关。等级、计时、进化和乐章阶段重置。普通致命伤优先消耗安可券。达摩克里斯之剑处决时，只有春秋蝉能让你重开。","val":1,"level":4,"shape":62,"alias":"","rule":{"when":"死亡","affects":"携带道具重开","types":[]},"brief":"死亡时消耗自身，携其余道具从第一关满血重开，可救回达摩剑处决"},{"stat":"infinity","id":146,"name":"无下限","desc":"半径 130 内，敌人和敌弹越近越慢，最高减速 99%。首领也受影响。每 30 秒清除半径 130 内的敌弹和普通敌人。","val":1,"level":4,"shape":63,"alias":"","rule":{"when":"近身","affects":"减速","types":[]},"brief":"近身减速最高 99%，每 30 秒清场"},{"stat":"metamorph","id":147,"name":"自由残缺变","desc":"每 30 秒随机变身 10 秒。蓝豹停攻无敌，清除半径 90 内非首领。雷鸟移速 240%，禁冲刺。绿鱼无法通过其他方式回血，每秒回复 10 点生命。","val":1,"level":4,"shape":64,"alias":"","rule":{"when":"定时","affects":"变身","types":[]},"brief":"每 30 秒随机变身 10 秒"},{"stat":"cChord","id":148,"name":"C 和弦","desc":"可升级。初始伤害、攻击半径、攻速各 −10%，每升一级各增加 20 个百分点。领取后完成以下任务，每项升一级，顺序不限。① 达成 2499 连杀　② 击败 1 名首领　③ 存活 4 分钟。满级三项各 +50%，每达成 100 的整数倍连杀回复 8 点生命。","val":1,"level":1,"shape":65,"alias":"C和弦 c和弦","rule":{"when":"成长","affects":"可升级","types":["普通攻击","斩击","飞行物","特殊攻击"]},"brief":"可升级"},{"stat":"haneShoes","id":149,"name":"羽丘跑鞋","desc":"移动速度 +30%。","val":0.3,"level":1,"shape":66,"alias":"","rule":{"when":"属性","affects":"移动速度","types":[]},"brief":"移速 +30%"},{"stat":"anonTablet","id":150,"name":"爱音的平板","desc":"每 10 秒随机获得一种可临时生效的道具效果，持续 10 秒。优先抽取未持有道具，不占背包，不计入乐章。","val":1,"level":1,"shape":67,"alias":"","rule":{"when":"定时","affects":"随机道具","types":["普通攻击","斩击","飞行物","特殊攻击"]},"brief":"每 10 秒随机获得一种道具效果，持续 10 秒"},{"stat":"soyoTea","id":151,"name":"素世的红茶","desc":"每 30 秒画面轻微扭曲，所有怪物和首领沉睡 5 秒，停止移动和攻击，敌弹暂停。","val":1,"level":2,"shape":68,"alias":"","rule":{"when":"定时","affects":"沉睡","types":[]},"brief":"每 30 秒让所有敌人沉睡 5 秒"},{"stat":"sakikoSocks","id":152,"name":"祥子的袜子","desc":"每 30 秒丢出一双袜子，吸引所有敌人。5 秒后爆炸，造成 5 倍范围伤害并施加 5 层中毒。","val":1,"level":2,"shape":69,"alias":"","rule":{"when":"定时","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每 30 秒诱敌 5 秒，爆炸造成 5 倍伤害并叠 5 层毒"},{"stat":"webMask","id":153,"name":"蜘蛛侠面具","desc":"冲刺变为蛛丝牵引：先向冲刺方向射出蛛丝，再将自己拉到蛛丝末端。保留冲刺次数与联动。","level":3,"val":1,"shape":70,"alias":"","rule":{"when":"冲刺","affects":"蛛丝牵引","types":[]},"brief":"冲刺先射出蛛丝，再将自己拉到落点"},{"stat":"nyamuRamen","id":154,"name":"喵梦的拉面","desc":"每 30 秒在附近掉落一碗超辣拉面。拾取后满脸通红，普攻附带火焰特效，持续 10 秒。再次拾取刷新持续时间。","brief":"每 30 秒掉落超辣拉面，拾取后脸红、普攻带火焰特效 10 秒","level":2,"val":1,"shape":71,"alias":"超辣拉面","rule":{"when":"拾取","affects":"普攻特效","types":["普通攻击"]}},{"stat":"studioKey","id":155,"name":"练习室钥匙","desc":"命中满血敌人时，本次伤害提高 35%。","brief":"满血目标首击伤害 +35%","val":1,"level":1,"shape":72,"alias":"","rule":{"when":"命中","affects":"伤害","types":[]}},{"stat":"melonBread","id":156,"name":"课间菠萝包","desc":"击败精英或首领时，回复 12 点生命，并吸引场上所有晶石。4 分钟后血月期间回复减半。","brief":"击败精英或首领，回血 12 并吸引晶石","val":1,"level":1,"shape":73,"alias":"","rule":{"when":"击杀","affects":"回复生命","types":[]}},{"stat":"schoolPlane","id":157,"name":"羽丘纸飞机","desc":"冲刺结束时，朝附近最多 3 名不同敌人各放飞一架追踪纸飞机，每架造成 1.3 倍伤害。","brief":"冲刺落点放飞 3 架追踪纸飞机","val":1,"level":2,"shape":74,"alias":"","rule":{"when":"冲刺","affects":"飞行物","types":["飞行物"]}},{"stat":"duetVinyl","id":158,"name":"双面黑胶","desc":"每 6 次普攻向前后各掷出一张穿透黑胶。飞出和回程可各造成一次 1.4 倍伤害。","brief":"每 6 次普攻掷出两张回旋黑胶","val":1,"level":2,"shape":75,"alias":"","rule":{"when":"普攻","affects":"飞行物","types":["飞行物"]}},{"stat":"mutePedal","id":159,"name":"静音踏板","desc":"身边 68 像素内出现至少 3 枚敌弹时，将其中最多 8 枚转为追踪音符，每枚造成 1 倍伤害。冷却 7 秒。","brief":"近身弹幕转为追踪音符，冷却 7 秒","val":1,"level":2,"shape":76,"alias":"","rule":{"when":"弹幕","affects":"飞行物","types":["飞行物"]}},{"stat":"starAtlas","id":160,"name":"天文部星图","desc":"每 5 秒从最近的敌人开始，将周围最多 6 名敌人连成星座。每个星点受到 3 倍伤害，星线穿过的其他敌人受到 1.5 倍伤害。每轮每个敌人只结算一次。","brief":"每 5 秒连结 6 颗星点，星线穿透敌群","val":1,"level":3,"shape":77,"alias":"","rule":{"when":"定时","affects":"特殊攻击","types":["特殊攻击"]}},{"stat":"journey","id":161,"name":"始于足下","desc":"从获得时起累计本局移动距离，包含冲刺。每个里程奖励领取一次。","brief":"累计移动领七档奖励。1,000 码全属性 +10%，继续前进可获得道具、首领奖励与乐章。","level":4,"val":1,"shape":78,"alias":"千里之行","achievement":"firstClear","rule":{"when":"移动","affects":"里程奖励","types":[]}},{"stat":"parfait","id":1000,"name":"抹茶巴菲","level":2,"val":1,"desc":"生命上限 +50，回复 30 点生命。首次选取解锁乐奈。","brief":"生命上限 +50，回复 30，解锁乐奈","rule":{"when":"获得","affects":"回复生命","types":[]}},{"stat":"milletDream","id":162,"name":"黄粱一梦","desc":"每 60 秒从五件Ⅱ级及以上道具中选一件，临时生效 60 秒。刷新时上一轮道具失效。","brief":"每 60 秒从五件Ⅱ级及以上道具中选一件，临时生效 60 秒。刷新时上一轮道具失效。","level":4,"val":1,"shape":79,"achievement":"extremeClear","rule":{"when":"每分钟","affects":"道具奖励","types":[]}},{"stat":"awakening","id":163,"name":"大梦初醒","desc":"获得时，从全部已解锁且符合乐章限制的其他道具中任选一件。","brief":"获得时，从全部已解锁且符合乐章限制的其他道具中任选一件。","level":4,"val":1,"shape":80,"achievement":"theatreClear","rule":{"when":"获得","affects":"道具奖励","types":[]}},{"stat":"pokerChip","id":164,"name":"赌博筹码","desc":"每次奖励可梭哈一次。60% 概率选择两次，40% 概率失去本次奖励。","brief":"每次奖励可梭哈一次。60% 概率选择两次，40% 概率失去本次奖励。","level":4,"val":1,"shape":81,"achievement":"gambler","rule":{"when":"选择奖励","affects":"道具奖励","types":[]}},{"stat":"stardustCase","id":165,"name":"星屑标本盒","level":4,"shape":82,"val":1,"finale":"tomori","desc":"星雨手记的每颗巨石改为坠星，沿用坠星的伤害和范围。六件强化后，每次坠星都落下两颗。","brief":"星雨手记的巨石变为坠星。六件强化后，每次坠星落下两颗。","rule":{"when":"星雨手记","affects":"坠星","types":["特殊攻击"]}},{"stat":"rosePick","id":166,"name":"粉色签名拨片","level":4,"shape":83,"val":1,"finale":"anon","desc":"樱色追斩的斩击半径翻倍，伤害提高 50%。单次追斩也能命中周围的敌人。","brief":"樱色追斩半径翻倍、伤害 +50%，单次追斩也造成范围伤害。","rule":{"when":"樱色追斩","affects":"乐章斩击","types":["斩击"]}},{"stat":"strayBell","id":167,"name":"野猫的铃铛","level":4,"shape":84,"val":1,"finale":"rana","desc":"冲刺距离额外增加 50%，薄荷飞扑追加的冲刺伤害翻倍。冲刺结束时，每命中一名不同的敌人回复 1 点生命。","brief":"冲刺距离 +50%，薄荷飞扑追加伤害翻倍。落地时每命中一名敌人回血 1。","rule":{"when":"薄荷飞扑","affects":"冲刺与回复","types":["特殊攻击"]}},{"stat":"reunionRibbon","id":168,"name":"系不散的丝带","level":4,"shape":85,"val":1,"finale":"soyo","desc":"白线裁奏的索敌距离、刀光长度和宽度翻倍，每刀伤害提高 50%。","brief":"白线裁奏索敌距离、斩击长宽翻倍，伤害 +50%。","rule":{"when":"白线裁奏","affects":"乐章斩击","types":["斩击"]}},{"stat":"downbeatClock","id":169,"name":"绝对节拍器","level":4,"shape":86,"val":1,"finale":"taki","desc":"每 4 次普攻敲出重拍，清除半径 120 内的敌弹并造成 3 倍范围伤害。每清除一枚再加 0.5 倍，最高 8 倍。","brief":"每 4 次普攻清除附近敌弹，重拍造成 3～8 倍范围伤害。","rule":{"when":"第四拍","affects":"特殊攻击","types":["特殊攻击"]}},{"stat":"twinMonitors","id":170,"name":"双子星耳返","level":4,"shape":87,"val":1,"finale":"uika","desc":"星间炼成可以额外用一件Ⅰ级和一件Ⅱ级道具合成一件随机Ⅲ级道具。原有同品质合成仍可使用。","brief":"星间炼成新增合成方式，Ⅰ级 + Ⅱ级 → 随机Ⅲ级。","rule":{"when":"星间炼成","affects":"混合合成","types":[]}},{"stat":"cucumberVine","id":171,"name":"睦的黄瓜苗","level":4,"shape":88,"val":1,"finale":"mutsumi","desc":"所有己方黄瓜的尺寸和伤害提高 50%，包括黄瓜狂想的四件横扫与六件投掷、黄瓜暴雨和睦的大黄瓜。","brief":"所有己方黄瓜尺寸和伤害 +50%，包括四件横扫。","rule":{"when":"黄瓜狂想","affects":"黄瓜横扫与投掷","types":["斩击","飞行物","特殊攻击"]}},{"stat":"prismContract","id":172,"name":"四色委托函","level":4,"shape":89,"val":1,"finale":"umiri","desc":"每用雷电、火焰、中毒或碎冰伤害击杀 3 名敌人，回复 1 点生命。仅计算元素伤害造成的最后一击。","brief":"每用元素伤害击杀 3 名敌人，回复 1 点生命。","rule":{"when":"四色共鸣","affects":"元素击杀回复","types":[]}},{"stat":"millionPlaque","id":173,"name":"百万粉丝奖牌","level":4,"shape":90,"val":1,"finale":"nyamu","desc":"零食直播每次掉落零食时，有 20% 概率改为超级零食。拾取超级零食一次增加 3 层巨大化。","brief":"零食直播有 20% 概率掉落超级零食，拾取后巨大化 +3 层。","rule":{"when":"零食直播","affects":"超级零食","types":[]}},{"stat":"blackCard","id":174,"name":"祥子的黑金卡","level":4,"shape":91,"val":1,"finale":"sakiko","desc":"午夜巡演和迈巴赫巡演每次召唤的迈巴赫数量翻倍，普通版和加长版均生效。","brief":"乐章和进化召唤的迈巴赫数量翻倍，包含加长版。","rule":{"when":"午夜巡演","affects":"双车出击","types":["特殊攻击","飞行物"]}},{"stat":"wildCard","id":175,"name":"万能牌","alias":"十人十色","desc":"持有时取消三套乐章上限，所有乐章计数 +2。同名不叠加，奏响与强化仍需正常领取。","brief":"取消三套乐章上限，所有乐章各 +2 件。同名不叠加。","level":4,"val":1,"shape":92,"achievement":"tenColors","rule":{"when":"持有","affects":"全部乐章","types":[]}}];
+const itemData=[{"stat":"atk","id":0,"name":"过载踏板","desc":"全部伤害 +22%。","val":0.22,"level":1,"shape":0,"alias":"磨刀石","rule":{"when":"属性","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"全部伤害 +22%"},{"stat":"rate","id":1,"name":"练习节拍器","desc":"普攻速度 +18%。","val":0.18,"level":1,"shape":1,"alias":"迅捷手套","rule":{"when":"属性","affects":"普攻速度","types":["普通攻击"]},"brief":"普攻速度 +18%"},{"stat":"speed","id":2,"name":"放学跑鞋","desc":"连续冲刺次数 +1，最后一次冲刺后进入冷却。","val":1,"level":1,"shape":2,"alias":"猎人长靴","rule":{"when":"属性","affects":"生存与移动","types":[]},"brief":"连续冲刺次数 +1"},{"stat":"size","id":3,"name":"加长背带","desc":"斩击范围和普攻飞行物大小 +30%。","val":0.3,"level":1,"shape":0,"alias":"长柄","rule":{"when":"属性","affects":"斩击与普攻范围","types":["普通攻击","斩击","飞行物"]},"brief":"普攻范围 +30%"},{"stat":"crit","id":4,"name":"调音夹","desc":"暴击率 +12 个百分点。","val":0.12,"level":1,"shape":3,"alias":"鹰眼","rule":{"when":"属性","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"暴击率 +12%"},{"stat":"max","id":5,"name":"社团便当","desc":"生命上限 +25，立即回复 25 点。","val":25,"level":1,"shape":4,"alias":"红玛瑙","rule":{"when":"属性","affects":"生存与移动","types":[]},"brief":"生命上限 +25，回复 25"},{"stat":"mag","id":6,"name":"粉丝来信","desc":"每拾取一枚经验晶石，有 20% 概率使本次获得的经验翻倍。","val":0.2,"level":1,"shape":5,"alias":"磁石","rule":{"when":"拾取","affects":"经验晶石","types":[]},"brief":"拾取晶石 20% 双倍经验"},{"stat":"armor","id":7,"name":"琴包内衬","desc":"每次受到的伤害减少 4 点。","val":4,"level":1,"shape":6,"alias":"皮甲","rule":{"when":"属性","affects":"生存与移动","types":[]},"brief":"每次受伤 -4"},{"stat":"backbeat","id":8,"name":"立希的底鼓","desc":"每 4 拍在脚下震开一圈敌人。鼓手每棒计一拍。","val":1,"level":1,"shape":7,"alias":"重低音箱 重锤","rule":{"when":"普攻","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"每 4 拍震开周围敌人"},{"stat":"cd","id":9,"name":"快拆搭扣","desc":"冲刺冷却时间缩短 15%。","val":0.15,"level":1,"shape":8,"alias":"沙漏","rule":{"when":"属性","affects":"生存与移动","types":[]},"brief":"冲刺冷却 -15%"},{"stat":"heal","id":10,"name":"后台汽水","desc":"每秒回复 10 点生命，持续 30 秒。再次获得时刷新持续时间。","val":1,"level":1,"shape":9,"alias":"血瓶","rule":{"when":"每秒","affects":"持续回复","types":[]},"brief":"每秒回 10 血，持续 30 秒"},{"stat":"learn","id":11,"name":"排练笔记","desc":"拾取晶石获得的经验 +18%。","val":0.18,"level":1,"shape":10,"alias":"青焰","rule":{"when":"拾取","affects":"经验晶石","types":[]},"brief":"经验获取 +18%"},{"stat":"rest","id":13,"name":"休止符","desc":"连续 4 秒不受伤回复 3 点，受伤后重新计时。","val":1,"level":1,"shape":11,"alias":"保温杯 月桂叶","rule":{"when":"无伤","affects":"回复","types":[]},"brief":"4 秒不受伤回 3 血"},{"stat":"chalk","id":14,"name":"灯的星贴","desc":"普攻累计命中 3 次，在目标脚下贴星。踩中或 4 秒后爆开。","val":1,"level":1,"shape":0,"alias":"薄拨片 短匕","rule":{"when":"普攻命中","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"普攻命中 3 次贴星，延迟爆炸"},{"stat":"aperture","id":15,"name":"舞台开幅","desc":"武器专属改装","val":1,"level":1,"shape":5,"alias":"万向支架 旋扣","rule":{"when":"普攻","affects":"武器改装","types":["普通攻击"]},"brief":"武器专属改装"},{"stat":"feather","id":16,"name":"轻量琴包","desc":"冲刺距离 +18%，移速 +5%。","val":0.18,"level":1,"shape":11,"alias":"风羽","rule":{"when":"属性","affects":"生存与移动","types":[]},"brief":"冲刺距离 +18%，移速 +5%"},{"stat":"cable","id":17,"name":"脚边返听","desc":"冲刺起点和落点之间拉出音线，持续 3 秒，电击穿过的敌人。","val":1,"level":2,"shape":7,"alias":"前排手环 骨钉","rule":{"when":"冲刺","affects":"特殊攻击","types":["特殊攻击"]},"brief":"冲刺轨迹留下 3 秒电击音线"},{"stat":"solo","id":18,"name":"独奏邀请函","desc":"普攻命中同一精英或首领 3 次，留下星贴，踩中或 4 秒后爆开。","val":1,"level":1,"shape":3,"alias":"压轴名单 猎魔印","rule":{"when":"首领战","affects":"普攻追击","types":["普通攻击","特殊攻击"]},"brief":"精英/首领命中 3 次贴星爆炸"},{"stat":"thorn","id":19,"name":"啸叫反馈","desc":"受伤时震退半径 70 内的敌人，造成 3 倍伤害。","val":3,"level":2,"shape":10,"alias":"荆棘","rule":{"when":"受伤","affects":"特殊攻击","types":["特殊攻击"]},"brief":"受伤震退周围敌人（3 倍伤害）"},{"stat":"chill","id":20,"name":"冷雾机","desc":"每 3 秒给半径 100 内的敌人叠 1 层冰霜。每层减速 20%，满 4 层清空并冻结 3 秒，首领冻结 1 秒。","val":1,"level":3,"shape":8,"alias":"霜粉 冷气 冰冻","rule":{"when":"定时","affects":"冰霜","types":[]},"brief":"每 3 秒给半径 100 内的敌人叠 1 层冰霜"},{"stat":"pocket","id":21,"name":"糖纸集章","desc":"2 秒内连续拾取 6 枚晶石，拆糖回复 2 点。每次拾取续时。","val":1,"level":1,"shape":9,"alias":"爱音的糖 夜灯","rule":{"when":"拾取","affects":"回复","types":[]},"brief":"2 秒内捡 6 晶石回 2 血"},{"stat":"lastChord","id":22,"name":"尾音拾取器","desc":"每击杀 3 人，从倒下的敌人处向另一名敌人传出一枚大型穿透音符。","val":1,"level":2,"shape":0,"alias":"备用琴弦 铁刃","rule":{"when":"击杀","affects":"飞行物","types":["飞行物"]},"brief":"每杀 3 人发射大型穿透音符"},{"stat":"echo","id":23,"name":"三拍圆舞曲","desc":"每 3 次普攻，第 3 次改为全周斩击或环形发射。","val":1,"level":2,"shape":0,"alias":"双生刃","rule":{"when":"每 3 次普攻","affects":"全周斩或环射","types":["普通攻击","斩击","飞行物"]},"brief":"每 3 次普攻：全周斩/环射"},{"stat":"boom","id":24,"name":"舞台礼炮","desc":"击杀时有 25% 概率在目标位置引发 1.4 倍爆炸。","val":0.25,"level":2,"shape":9,"alias":"火药罐","rule":{"when":"击杀","affects":"特殊攻击","types":["特殊攻击"]},"brief":"击杀 25% 触发 1.4 倍爆炸"},{"stat":"shield","id":25,"name":"隔音耳罩","desc":"立即获得一层护盾，每 12 秒补回，抵挡一次伤害。","val":1,"level":2,"shape":6,"alias":"护符","rule":{"when":"定时","affects":"生存","types":[]},"brief":"获得护盾，每 12 秒补回"},{"stat":"fury","id":26,"name":"最后副歌","desc":"生命低于一半时，普攻速度和全部伤害各 +45%。","val":0.45,"level":2,"shape":4,"alias":"血契","rule":{"when":"属性","affects":"攻速与全部伤害","types":["普通攻击","斩击","飞行物","特殊攻击"]},"brief":"低血时攻速与伤害 +45%"},{"stat":"ram","id":27,"name":"乐奈飞扑","desc":"冲刺穿过敌人时造成 4 倍伤害，每次冲刺对同一敌人只生效一次。","val":4,"level":2,"shape":2,"alias":"影步","rule":{"when":"冲刺","affects":"特殊攻击","types":["特殊攻击"]},"brief":"冲刺穿敌造成 4 倍伤害"},{"stat":"spotlight","id":28,"name":"喵梦的追光","desc":"暴击给目标打光。1 秒后光束落在目标当前位置，造成范围伤害。每秒一次。","val":1,"level":2,"shape":3,"alias":"主唱聚光灯 银冠","rule":{"when":"暴击","affects":"特殊攻击","types":["特殊攻击"]},"brief":"暴击后 1 秒降下追光"},{"stat":"rig","id":29,"name":"私人定制","desc":"立即选择一条尚未获得的进化。7 级时仍可选择剩余分支，两条进化同时生效。","val":1,"level":3,"shape":1,"alias":"个人定制 升降舞台 巨人之手","rule":{"when":"获得时","affects":"额外进化","types":[]},"brief":"立即自选未获得的进化，可同时拥有两条分支"},{"stat":"encorePass","id":30,"name":"安可手环","desc":"每 10 连杀进入 4 秒安可，普攻速度 +28%。连续触发刷新时间。","val":0.28,"level":2,"shape":4,"alias":"应援补给 嗜血","rule":{"when":"连杀","affects":"加速","types":["普通攻击"]},"brief":"每 10 连杀：4 秒攻速 +28%"},{"stat":"smash","id":31,"name":"立希的重拍","desc":"每 5 次普攻，第 5 次伤害翻倍，且必定暴击。","val":1,"level":2,"shape":7,"alias":"破阵","rule":{"when":"普攻","affects":"普攻伤害","types":["普通攻击"]},"brief":"每 5 次普攻翻倍并必暴击"},{"stat":"tape","id":32,"name":"旧录音带","desc":"记录最近 3 次伤害类型，间隔 0.12 秒。冲刺后按原顺序回放斩击、穿透音或爆炸。","val":1,"level":2,"shape":11,"alias":"双踩踏板 狂舞","rule":{"when":"命中录音","affects":"冲刺回放","types":["斩击","飞行物","特殊攻击"]},"brief":"记录 3 次伤害，冲刺回放"},{"stat":"patch","id":33,"name":"星座接线板","desc":"每 5 秒在近敌处贴星，踩中或 4 秒后爆开。相邻星贴连线通电。","val":1,"level":2,"shape":0,"alias":"真空管音箱 黑钢","rule":{"when":"星贴","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每 5 秒贴星，相邻连线通电"},{"stat":"plate","id":34,"name":"爱音的钢板","desc":"每次受伤减少 10 点，拾取后角色周围出现粉色特效。","val":10,"level":3,"shape":6,"alias":"金刚甲","rule":{"when":"属性","affects":"生存与移动","types":[]},"brief":"每次受伤 -10，附粉色特效"},{"stat":"followSpot","id":35,"name":"迟到的灯光师","desc":"每 3 秒在附近最密集的敌群上方投下聚光灯，延迟造成 3 倍范围伤害。","val":1,"level":2,"shape":10,"alias":"灯的陨石 流星","rule":{"when":"定时","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每 3 秒在敌群降下聚光灯"},{"stat":"wave","id":36,"name":"裂空和弦","desc":"每次普攻向前发射 3 道穿透音波，每道造成 83% 伤害。","val":1,"level":3,"shape":0,"alias":"裂空","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"普攻发射 3 道穿透音波（83%）"},{"stat":"fan","id":37,"name":"八方拨片","desc":"每拍射出四枚拨片，0.165 秒后从空隙再射四枚。整组随节拍旋转。","val":1,"level":3,"shape":10,"alias":"万刃","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"每拍两轮拨片，整组旋转"},{"stat":"zap","id":38,"name":"舞台短路","desc":"每次普攻引发连锁闪电，最多击中 7 名敌人，每跳造成 87% 伤害。","val":1,"level":3,"shape":8,"alias":"雷葬","rule":{"when":"普攻","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"普攻连锁闪电，最多 7 目标"},{"stat":"orbit","id":39,"name":"环形演台","desc":"普攻改为全周斩或环射，攻击半径 +22%，另有三道环绕光刃持续斩击。","val":1,"level":3,"shape":5,"alias":"日轮","rule":{"when":"普攻","affects":"全周攻击＋环绕斩击","types":["普通攻击","斩击","飞行物"]},"brief":"普攻全周/环射，半径 +22%，附光刃"},{"stat":"ticket","id":40,"name":"双人入场券","desc":"立即获得 2 次刷新，每次刷新回复 8 点生命。","val":1,"level":1,"shape":12,"alias":"半张戏票","rule":{"when":"获得或刷新","affects":"补给","types":[]},"brief":"获得 2 次刷新，每次回 8 血"},{"stat":"spring","id":41,"name":"发条节拍器","desc":"累计移动 130 距离后亮星，下次普攻必定暴击。","val":1,"level":1,"shape":13,"alias":"上弦钥匙","rule":{"when":"移动蓄力","affects":"普攻必暴击","types":["普通攻击"]},"brief":"移动 130 距离，下次普攻必暴击"},{"stat":"labeler","id":42,"name":"首演签名","desc":"首次普攻击中每个敌人时签名，下一次非普攻命中撕掉签名并引爆，造成更高伤害。","val":1,"level":2,"shape":14,"alias":"开场独奏 海盐","rule":{"when":"普攻命中","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"首次普攻标记，下次非普攻引爆"},{"stat":"tooth","id":43,"name":"谢幕手势","desc":"命中后，剩余生命低于 28% 的普通敌人立即退场。","val":1,"level":2,"shape":15,"alias":"缺口牙","rule":{"when":"命中","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"命中后，低血普通敌人立即退场"},{"stat":"wax","id":44,"name":"焰火脚印","desc":"移动时留下持续 2 秒的火花，灼伤经过的敌人。","val":1,"level":1,"shape":16,"alias":"滴蜡","rule":{"when":"移动","affects":"特殊攻击","types":["特殊攻击"]},"brief":"移动留下 2 秒灼烧火花"},{"stat":"bell","id":45,"name":"放学铃","desc":"每达成 15 连杀，吸收全图经验晶石。","val":1,"level":2,"shape":17,"alias":"引路铃","rule":{"when":"连杀","affects":"吸收经验","types":[]},"brief":"每 15 连杀吸收全图经验"},{"stat":"shard","id":46,"name":"碎裂拨片","desc":"冲刺起步时向身后扇形射出 5 枚碎片。","val":1,"level":1,"shape":18,"alias":"碎瓷片","rule":{"when":"冲刺","affects":"飞行物","types":["飞行物"]},"brief":"冲刺时向身后射出 5 枚碎片"},{"stat":"pendulum","id":47,"name":"切分节奏","desc":"奇数次普攻造成 75% 伤害，偶数次造成 200% 伤害。","val":1,"level":1,"shape":19,"alias":"偏心锤","rule":{"when":"普攻","affects":"普攻伤害","types":["普通攻击"]},"brief":"奇数普攻 75%，偶数 200%"},{"stat":"root","id":48,"name":"月之森花盆","desc":"站定 3 秒后，每秒回复 5 点生命，移动后重新计时。","val":1,"level":1,"shape":20,"alias":"盆栽","rule":{"when":"定时","affects":"生存","types":[]},"brief":"站定 3 秒后每秒回 5 血"},{"stat":"shell","id":49,"name":"候场通道","desc":"受伤时立刻重置冲刺冷却，无敌时间延长 0.5 秒。","val":1,"level":1,"shape":21,"alias":"空蝉壳","rule":{"when":"受伤","affects":"冲刺与无敌","types":[]},"brief":"受伤重置冲刺，无敌 +0.5 秒"},{"stat":"needle","id":50,"name":"追光指针","desc":"每次普攻朝视野内最远的敌人发射一枚大型高亮穿透针，伤害更高。","val":1,"level":2,"shape":22,"alias":"磁针","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"普攻射最远敌人一枚穿透针"},{"stat":"advance","id":51,"name":"预支演出费","desc":"立即随机获得 4 件不同道具。接下来 3 次经验升级只回复 10 点生命，首领奖励不受影响。","val":1,"level":2,"shape":23,"alias":"通宵排练 血橙","rule":{"when":"获得","affects":"预支道具","types":[]},"brief":"得 4 件道具，之后 3 次经验升级仅回血，保留首领奖励"},{"stat":"mix","id":52,"name":"拼接母带","desc":"同一敌人 2 秒内先后受两类伤害，触发混音爆破。同一目标冷却 1 秒。","val":1,"level":1,"shape":24,"alias":"三连音 缝线","rule":{"when":"交替命中","affects":"特殊攻击","types":["斩击","飞行物","特殊攻击"]},"brief":"同目标 2 秒内受两类伤害引爆"},{"stat":"pear","id":53,"name":"冰镇汽水","desc":"每 3 次普攻对命中目标叠一层冰霜。","val":1,"level":2,"shape":25,"alias":"冻梨","rule":{"when":"普攻命中","affects":"冻结","types":["普通攻击"]},"brief":"每 3 次普攻叠冰霜"},{"stat":"mirror","id":54,"name":"排练镜","desc":"冲刺起点留下 3 秒分身，模仿普攻并造成 80% 伤害，不增加普攻次数。","val":1,"level":2,"shape":26,"alias":"镜中客","rule":{"when":"冲刺后普攻","affects":"复制斩击或飞行物","types":["普通攻击","斩击","飞行物"]},"brief":"冲刺留下分身模仿普攻（80%）"},{"stat":"sling","id":55,"name":"光滑的石头","desc":"每拾取 5 枚晶石，在脚下放置一张星贴。离开后踩回或 4 秒后爆开。","val":1,"level":2,"shape":27,"alias":"应援弹弓 · 晶石弹弓","rule":{"when":"拾取","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每拾取 5 枚晶石在脚下放置星贴"},{"stat":"moth","id":56,"name":"追光灯蛾","desc":"灯蛾环绕角色，每 0.56 秒朝附近敌人吐出火星。","val":1,"level":2,"shape":28,"alias":"小灯蛾","rule":{"when":"定时","affects":"飞行物","types":["飞行物"]},"brief":"灯蛾环绕，每 0.56 秒吐火"},{"stat":"prism","id":57,"name":"棱镜灯球","desc":"普攻附送一枚弹丸。飞行物首次命中时分裂两枚，分裂弹不能再分裂。","val":1,"level":2,"shape":29,"alias":"折光镜","rule":{"when":"普攻＋弹丸命中","affects":"飞行物分裂","types":["普通攻击","飞行物"]},"brief":"普攻附弹丸，首次命中分裂两枚"},{"stat":"lifeCoin","id":58,"name":"安可券","desc":"首次受到致命伤时回复一半生命，获得 2 秒无敌并震退周围敌人。无法抵挡达摩克里斯之剑的处决。","val":1,"level":2,"shape":30,"alias":"偿命钱","rule":{"when":"致命伤","affects":"特殊攻击","types":["特殊攻击"]},"brief":"致命伤回一半血并无敌 2 秒"},{"stat":"wish","id":59,"name":"点歌单","desc":"此后每次升级可免费刷新一次。","val":1,"level":2,"shape":31,"alias":"许愿骨","rule":{"when":"升级","affects":"免费刷新","types":[]},"brief":"每次升级免费刷新一次"},{"stat":"parry","id":60,"name":"返听音箱","desc":"普攻弹回攻击范围内的敌弹，反弹后可穿透并造成 3 倍伤害。","val":1,"level":2,"shape":32,"alias":"捕风网","rule":{"when":"普攻","affects":"弹返飞行物","types":["普通攻击","飞行物"]},"brief":"普攻弹回敌弹并穿透（3 倍伤害）"},{"stat":"well","id":61,"name":"舞台涡流","desc":"每 5 秒制造引力场，牵引非首领敌人，2.1 秒后爆炸。","val":1,"level":2,"shape":33,"alias":"引力井","rule":{"when":"定时","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每 5 秒生成引力场，2.1 秒后爆炸"},{"stat":"ice","id":62,"name":"冰裂音","desc":"每 3 次普攻命中使目标减速，命中减速或冻结目标引发碎冰溅射。","val":1,"level":2,"shape":34,"alias":"冰裂纹","rule":{"when":"命中减速或冻结目标","affects":"特殊攻击","types":["普通攻击","斩击","飞行物","特殊攻击"]},"brief":"每 3 次命中减速；打减速目标溅射"},{"stat":"briar","id":63,"name":"荆棘面具","desc":"每 2 秒从地面突起一圈更大范围的棘刺，受伤时额外释放一次。","val":1,"level":2,"shape":35,"alias":"倒刺藤","rule":{"when":"定时或受伤","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每 2 秒或受伤释放大范围棘刺"},{"stat":"glass","id":64,"name":"玻璃舞台","desc":"全部伤害 +65%，受到的伤害 +20%。","val":1,"level":2,"shape":36,"alias":"玻璃心","rule":{"when":"属性","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"伤害 +65%，受到伤害 +20%"},{"stat":"jar","id":65,"name":"后台储水罐","desc":"每积攒 12 点溢出治疗，换取一层护盾。","val":1,"level":2,"shape":37,"alias":"饱食罐","rule":{"when":"溢出治疗","affects":"防护","types":[]},"brief":"每 12 点溢出治疗换 1 层护盾"},{"stat":"drum","id":66,"name":"加速鼓点","desc":"每 4 次普攻后，普攻速度 +45%，持续 2 秒。","val":1,"level":2,"shape":38,"alias":"回音鼓","rule":{"when":"每 4 次普攻","affects":"普攻加速","types":["普通攻击"]},"brief":"每 4 次普攻：攻速 +45%，持续 2 秒"},{"stat":"saw","id":67,"name":"月蚀黑胶","desc":"每次普攻掷出一张穿透唱片，射程更远，回旋时可以再次命中，特效为旋转唱片。","val":1,"level":3,"shape":39,"alias":"月蚀锯","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"普攻掷出可回旋的穿透唱片"},{"stat":"ray","id":68,"name":"灯的望远镜","desc":"每次普攻向前射出一颗星星，沿途留下持续造成伤害的星光拖尾。","val":1,"level":3,"shape":40,"alias":"星轨追光 · 星轨尺","rule":{"when":"普攻","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"普攻射出星星，拖尾持续造成伤害"},{"stat":"garden","id":69,"name":"月之森花园","desc":"每次普攻在射程末端种花，0.55 秒后向八方射出穿透花瓣。","val":1,"level":3,"shape":41,"alias":"暗花园","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"普攻在末端种花，0.55 秒后爆射"},{"stat":"flint","id":70,"name":"冷焰喷口","desc":"每 3 次普攻点燃 2 秒，每秒造成 1 倍攻击力伤害。重复点燃刷新时间，满 5 层爆炸造成 5 倍范围伤害。","val":1,"level":2,"shape":16,"alias":"火绒","rule":{"when":"普攻命中","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"每 3 次普攻点燃，满 5 层爆炸"},{"stat":"scale","id":71,"name":"紫雾灯","desc":"每 3 次普攻施毒 3 秒，每层每秒造成 0.5 倍攻击力伤害，最多 10 层。","val":1,"level":2,"shape":21,"alias":"蛇鳞","rule":{"when":"普攻命中","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"每 3 次普攻叠毒，每层每秒 0.5 倍"},{"stat":"tack","id":72,"name":"延时礼花","desc":"冲刺起点留下礼花，0.55 秒后爆炸，造成 2.3 倍伤害。","val":1,"level":1,"shape":35,"alias":"铁蒺藜","rule":{"when":"冲刺","affects":"特殊攻击","types":["特殊攻击"]},"brief":"冲刺留下 0.55 秒爆炸礼花"},{"stat":"returnPick","id":73,"name":"回收拨片","desc":"每两拍向身后掷出回旋拨片，飞回时可以再次命中。","val":1,"level":1,"shape":22,"alias":"背向音箱 空弦","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"每两拍向后掷出回旋拨片"},{"stat":"rabbit","id":74,"name":"快速换场","desc":"冲刺起步后 1 秒内，移动速度提高 50%。","val":0.5,"level":1,"shape":2,"alias":"兔脚","rule":{"when":"冲刺","affects":"移速","types":[]},"brief":"冲刺后 1 秒移速 +50%"},{"stat":"raincoat","id":75,"name":"露天雨衣","desc":"敌方弹丸造成的伤害减少 8 点。","val":1,"level":1,"shape":6,"alias":"雨披","rule":{"when":"属性","affects":"生存与移动","types":[]},"brief":"敌方弹丸伤害 -8"},{"stat":"beacon","id":76,"name":"加演通行证","desc":"每击杀一名精英额外获得 2.625 经验，每击杀 3 名精英获得一次刷新。","val":1,"level":1,"shape":17,"alias":"提灯","rule":{"when":"击杀精英","affects":"经验与刷新","types":[]},"brief":"精英经验 +2.625，每 3 精英获刷新"},{"stat":"whistle","id":77,"name":"开场哨","desc":"冲刺时发射一枚追踪音符。","val":1,"level":1,"shape":31,"alias":"狼哨","rule":{"when":"冲刺","affects":"飞行物","types":["飞行物"]},"brief":"冲刺时发射追踪音符"},{"stat":"fish","id":78,"name":"串联音轨","desc":"普攻附带穿透箭。穿透弹每穿过一敌增伤 20%，最高翻倍。","val":1,"level":1,"shape":42,"alias":"鱼骨","rule":{"when":"普攻＋穿透","affects":"飞行物增伤","types":["普通攻击","飞行物"]},"brief":"普攻附穿透箭，每穿 1 敌 +20%"},{"stat":"swift","id":79,"name":"巡演步伐","desc":"连续移动 2 秒后普攻速度 +35%，停下即失效。","val":1,"level":1,"shape":28,"alias":"燕尾","rule":{"when":"属性","affects":"普攻速度","types":["普通攻击"]},"brief":"连续移动 2 秒攻速 +35%"},{"stat":"rod","id":80,"name":"导电琴线","desc":"每 5 次普攻释放电流，最多跳跃命中 5 名敌人。","val":1,"level":1,"shape":8,"alias":"避雷针","rule":{"when":"普攻","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"每 5 次普攻释放连锁电流"},{"stat":"horn","id":81,"name":"应援号角","desc":"每达成 10 连杀，下次普攻伤害翻倍。","val":1,"level":1,"shape":27,"alias":"角笛","rule":{"when":"连杀","affects":"普攻伤害","types":["普通攻击"]},"brief":"每 10 连杀，下次普攻翻倍"},{"stat":"sand","id":82,"name":"素世的标记","desc":"普攻命中后，目标接下来 2 秒受到的伤害 +25%。","val":1,"level":1,"shape":14,"alias":"砂纸","rule":{"when":"普攻命中","affects":"易伤","types":["普通攻击"]},"brief":"普攻命中后，目标易伤 +25%（2 秒）"},{"stat":"fog","id":83,"name":"远场监听","desc":"远程普攻飞行物大小和斩击范围 +12%，对距离超过 65 的敌人增伤 30%。","val":1,"level":1,"shape":3,"alias":"雾灯","rule":{"when":"属性","affects":"普攻范围与远距伤害","types":["普通攻击","斩击","飞行物","特殊攻击"]},"brief":"普攻范围 +12%，远距伤害 +30%"},{"stat":"page","id":84,"name":"灯的手记","desc":"升级时回复 18 点生命。","val":1,"level":1,"shape":12,"alias":"残页","rule":{"when":"升级","affects":"回复生命","types":[]},"brief":"升级时回复 18 血"},{"stat":"mat","id":85,"name":"防滑地垫","desc":"站定 1 秒后，每秒弹回 60 范围内所有敌弹。","val":1,"level":2,"shape":30,"alias":"固定话筒架 石膏","rule":{"when":"站定","affects":"弹返","types":["飞行物"]},"brief":"站定 1 秒后每秒弹回周围敌弹"},{"stat":"starSnack","id":86,"name":"睦的大黄瓜","desc":"每 10 秒召唤一根巨大的黄瓜，在身前往返横扫两次，每次造成 5 倍伤害。","val":1,"level":2,"shape":23,"alias":"睦的野餐盒 睦的黄瓜卷 粗盐饼","rule":{"when":"定时","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每 10 秒在身前横扫两次，每次 5 倍伤害"},{"stat":"ribbon","id":87,"name":"红色发带","desc":"受伤后普攻速度 +45%，持续 3 秒。","val":1,"level":1,"shape":43,"alias":"红缎带","rule":{"when":"属性","affects":"普攻速度","types":["普通攻击"]},"brief":"受伤后攻速 +45%，持续 3 秒"},{"stat":"top","id":88,"name":"转台踏板","desc":"冲刺结束后，下一次普攻改为全周斩击或环射。","val":1,"level":1,"shape":39,"alias":"陀螺","rule":{"when":"冲刺后普攻","affects":"全周斩或环射","types":["普通攻击","斩击","飞行物"]},"brief":"冲刺后下次普攻全周斩/环射"},{"stat":"pipes","id":89,"name":"三声部","desc":"每 5 次普攻向前射出 3 枚穿透音符。","val":1,"level":1,"shape":18,"alias":"骨笛","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"每 5 次普攻射出 3 枚穿透音符"},{"stat":"piston","id":90,"name":"回弹踏板","desc":"每击杀一名敌人，当前冲刺冷却减少 0.04 秒。","val":1,"level":1,"shape":7,"alias":"活塞","rule":{"when":"击杀","affects":"冲刺冷却","types":[]},"brief":"每击杀 -0.04 秒冲刺冷却"},{"stat":"chipBank","id":91,"name":"余票","desc":"每保留一次普通刷新，全部伤害 +7%，最高 +35%。","val":1,"level":1,"shape":30,"alias":"筹码","rule":{"when":"属性","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"每保留 1 次刷新伤害 +7%（最高 35%）"},{"stat":"anchor","id":92,"name":"满场应援","desc":"半径 90 内至少有 5 名敌人时，全部伤害 +35%。","val":1,"level":1,"shape":44,"alias":"锚链","rule":{"when":"属性","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"周围 5 名敌人时伤害 +35%"},{"stat":"bronze","id":93,"name":"月之森校徽","desc":"每次升级获得一层护盾。","val":1,"level":1,"shape":26,"alias":"青铜镜","rule":{"when":"升级","affects":"护盾","types":[]},"brief":"每次升级获得护盾"},{"stat":"thumb","id":94,"name":"高速拾音器","desc":"飞行物速度 +30%，每次普攻额外向前发射一枚弹丸。","val":1,"level":1,"shape":5,"alias":"拇指环","rule":{"when":"普攻＋弹速","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"弹速 +30%，普攻多射 1 枚弹丸"},{"stat":"spare","id":95,"name":"拷贝磁带","desc":"自动录下最近的伤害类型。每捡 6 枚晶石，回放最新一格，不消耗录音。","val":1,"level":1,"shape":20,"alias":"课间麦片 燕麦","rule":{"when":"拾取","affects":"录音回放","types":["斩击","飞行物","特殊攻击"]},"brief":"每捡 6 晶石回放最新录音"},{"stat":"hush","id":96,"name":"消音棉","desc":"冲刺时抹去身边敌弹，每抹去一枚都在原处炸响。","val":1,"level":1,"shape":29,"alias":"轻步舞鞋 纸鸢","rule":{"when":"冲刺","affects":"消弹","types":["特殊攻击"]},"brief":"冲刺消除敌弹并原地炸响"},{"stat":"dice","id":97,"name":"即兴变奏","desc":"每次普攻随机造成 75%～175% 伤害。","val":1,"level":1,"shape":45,"alias":"磨损的骰子","rule":{"when":"普攻","affects":"普攻伤害","types":["普通攻击"]},"brief":"每次普攻随机 75%～175% 伤害"},{"stat":"awl","id":98,"name":"海铃的破甲弦","desc":"对重甲、护卫和精英增伤 50%。","val":1,"level":1,"shape":0,"alias":"穿甲锥","rule":{"when":"属性","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"对重甲、护卫、精英伤害 +50%"},{"stat":"stamp","id":99,"name":"后台印章","desc":"每击杀 6 人，在最后一名敌人的位置贴星，4 秒后爆开。","val":1,"level":1,"shape":46,"alias":"七拍礼炮 骨牌","rule":{"when":"击杀","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每击杀 6 人贴星爆炸"},{"stat":"aid","id":100,"name":"保健室药箱","desc":"受伤后若生命不足 35%，立即回复 35 点，冷却 45 秒。","val":1,"level":1,"shape":9,"alias":"急救包","rule":{"when":"定时","affects":"生存","types":[]},"brief":"低血受伤回复 35，冷却 45 秒"},{"stat":"wallClock","id":101,"name":"羽丘挂钟","desc":"连杀保留时间延长 2 秒，每达成 20 连杀回复 2 点生命。","val":1,"level":1,"shape":19,"alias":"铜摆钟","rule":{"when":"连杀","affects":"回复生命","types":[]},"brief":"连杀窗口 +2 秒；20 连杀回 2 血"},{"stat":"plague","id":102,"name":"紫雾扩散器","desc":"普攻命中叠 1 层毒，每层每秒造成 0.5 倍攻击力伤害，最多 10 层。带毒敌人死亡时传染附近敌人。","val":1,"level":2,"shape":9,"alias":"瘟疫瓶","rule":{"when":"普攻命中","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"普攻叠毒，最多 10 层，击杀传染"},{"stat":"furnace","id":103,"name":"炽热音箱","desc":"每次普攻点燃目标，每秒造成 1 倍攻击力伤害，满 5 层爆炸造成 5 倍范围伤害。对燃烧目标的暴击伤害 +50%。","val":1,"level":2,"shape":16,"alias":"炉心","rule":{"when":"普攻命中","affects":"特殊攻击＋暴击强化","types":["普通攻击","斩击","飞行物","特殊攻击"]},"brief":"普攻点燃；燃烧目标暴击伤害 +50%"},{"stat":"reed","id":104,"name":"双声道","desc":"每 2 次普攻向左右各发出一道穿透音波。","val":1,"level":2,"shape":42,"alias":"双簧","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"每 2 次普攻左右各一发穿透音波"},{"stat":"voltBoot","id":105,"name":"带电脚灯","desc":"冲刺结束时释放闪电，最多跳跃命中 6 名敌人。","val":1,"level":2,"shape":2,"alias":"闪电靴","rule":{"when":"冲刺","affects":"特殊攻击","types":["特殊攻击"]},"brief":"冲刺结束释放连锁闪电"},{"stat":"hive","id":106,"name":"应援蜂群","desc":"每击杀 5 名敌人，发射两枚追踪弹。","val":1,"level":2,"shape":47,"alias":"蜂箱","rule":{"when":"击杀","affects":"飞行物","types":["飞行物"]},"brief":"每击杀 5 人发射 2 枚追踪弹"},{"stat":"relay","id":107,"name":"错接的插头","desc":"飞行物首次命中向另一目标折射半伤音符，冷却 0.3 秒。分裂弹与折射弹除外。","val":1,"level":2,"shape":10,"alias":"焰火发射器 鬼火","rule":{"when":"飞行物命中","affects":"跳弹","types":["飞行物"]},"brief":"飞行物首次命中折射音符（50%）"},{"stat":"buckler","id":108,"name":"旋转镲片","desc":"两面镲片绕身旋转，接触敌弹时将其挡下。","val":1,"level":2,"shape":6,"alias":"铁幕","rule":{"when":"敌方飞行物","affects":"防护","types":[]},"brief":"旋转镲片持续挡下敌弹"},{"stat":"stopwatch","id":109,"name":"排练暂停键","desc":"受伤时给普通敌人叠一层冰霜。","val":1,"level":2,"shape":19,"alias":"倒转沙漏","rule":{"when":"受伤","affects":"冻结","types":[]},"brief":"受伤给普通敌人叠冰霜"},{"stat":"shrapnel","id":110,"name":"碎镜舞台","desc":"破盾或受伤时，向四周射出 12 枚碎片。","val":1,"level":2,"shape":35,"alias":"破片甲","rule":{"when":"受击","affects":"飞行物","types":["飞行物"]},"brief":"破盾或受伤时射出 12 枚碎片"},{"stat":"bounty","id":111,"name":"海铃的委托","desc":"基础攻击力 +4，每击杀一名精英再 +2，最多追加 12 次。","val":1,"level":2,"shape":12,"alias":"猎手契约","rule":{"when":"属性","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"攻击 +4；每杀精英 +2（最多 12 次）"},{"stat":"turret","id":112,"name":"自动节拍机","desc":"冲刺终点放置一台自动发射穿透弹的装置，持续 4 秒。","val":1,"level":2,"shape":48,"alias":"石像鬼","rule":{"when":"冲刺","affects":"飞行物","types":["飞行物"]},"brief":"冲刺终点部署自动炮台 4 秒"},{"stat":"cinder","id":113,"name":"三色烟火","desc":"每 3 次普攻发射三枚烟火，命中或飞至终点后爆炸，射程更远、爆炸范围更大。","val":1,"level":2,"shape":10,"alias":"星火袋","rule":{"when":"普攻","affects":"飞行物与爆炸","types":["普通攻击","飞行物","特殊攻击"]},"brief":"每 3 次普攻发射 3 枚爆炸烟火"},{"stat":"winch","id":114,"name":"舞台绞盘","desc":"冲刺结束时拉近周围非首领敌人，随后引爆落点。","val":1,"level":2,"shape":44,"alias":"绞盘","rule":{"when":"冲刺","affects":"特殊攻击","types":["特殊攻击"]},"brief":"冲刺结束拉近敌人并引爆"},{"stat":"redline","id":115,"name":"红灯警报","desc":"生命不足一半时，每 3 秒震退近敌并将其减速。","val":1,"level":2,"shape":4,"alias":"逆境渐强 赤潮","rule":{"when":"低生命","affects":"特殊攻击","types":["特殊攻击"]},"brief":"低血每 3 秒震退并减速近敌"},{"stat":"capacitor","id":116,"name":"蓄电贝斯","desc":"累计暴击 5 次，释放一次环形电击。","val":1,"level":2,"shape":8,"alias":"电容","rule":{"when":"暴击","affects":"特殊攻击","types":["特殊攻击"]},"brief":"累计 5 次暴击释放环形电击"},{"stat":"safety","id":117,"name":"临时休演","desc":"护盾破裂或受伤时，清空附近敌弹并给普通怪叠一层冰霜。冷却 6 秒。","val":1,"level":2,"shape":12,"alias":"长演纪念章 遗嘱","rule":{"when":"破盾或受伤","affects":"消弹","types":[]},"brief":"破盾或受伤清弹叠冰霜，冷却 6 秒"},{"stat":"spareLife","id":118,"name":"乐奈的纸箱","desc":"生命低于 40% 时，站定 1 秒获得护盾。冷却 15 秒。","val":1,"level":2,"shape":24,"alias":"乐奈的猫耳 九命线","rule":{"when":"低生命","affects":"护盾","types":[]},"brief":"低血站定 1 秒获得护盾，冷却 15 秒"},{"stat":"switcher","id":119,"name":"双轨推子","desc":"开场干声，普攻伤害 +25%。冲刺切换湿声，非普攻伤害 +25%。再次冲刺切回。","val":1,"level":2,"shape":49,"alias":"平衡调音台 天平","rule":{"when":"冲刺切换","affects":"强化","types":["普通攻击","斩击","飞行物","特殊攻击"]},"brief":"冲刺切换干/湿声，对应伤害 +25%"},{"stat":"flashback","id":120,"name":"照片底片","desc":"普攻累计命中 4 次时，拍下目标。0.6 秒后在原地和它的新位置各爆破一次。","val":1,"level":2,"shape":34,"alias":"地板裂响 裂缝","rule":{"when":"普攻命中","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"4 次普攻命中后，0.6 秒后双爆"},{"stat":"hound","id":121,"name":"后台猎犬","desc":"每秒扑击附近最近的敌人，造成 1.85 倍伤害。","val":1,"level":2,"shape":50,"alias":"猎犬","rule":{"when":"定时","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每秒扑击附近敌人（1.85 倍）"},{"stat":"chime","id":122,"name":"花咲川风铃","desc":"每 4 秒清除附近敌弹，每消除一枚回复 1 点生命，最多回复 6 点。","val":1,"level":2,"shape":17,"alias":"瓷风铃","rule":{"when":"敌方飞行物","affects":"防护","types":[]},"brief":"每 4 秒清弹，每枚回 1 血（最多 6）"},{"stat":"lantern","id":123,"name":"幽光应援棒","desc":"每击杀 8 名敌人，下一次普攻发射 5 枚追踪弹。","val":1,"level":2,"shape":37,"alias":"吸魂灯","rule":{"when":"击杀后普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"每击杀 8 人，下次普攻 5 枚追踪弹"},{"stat":"guillotine","id":124,"name":"素世的裁剪","desc":"每 8 秒剪击 9 次，每次锁定范围内生命比例最低的敌人，造成 2.5 倍斩击伤害。","val":1,"level":2,"shape":7,"alias":"断头台","rule":{"when":"定时","affects":"斩击","types":["斩击"]},"brief":"每 8 秒剪击 9 次，优先残血（2.5 倍）"},{"stat":"delay","id":125,"name":"延迟踏板","desc":"每 3 次普攻后，在原地延迟复制这次攻击，威力 85%，不增加普攻次数。","val":1,"level":2,"shape":1,"alias":"厚重拨片 铅手套","rule":{"when":"普攻","affects":"延时复制","types":["普通攻击"]},"brief":"每 3 次普攻延时复制（85%）"},{"stat":"wine","id":126,"name":"浓缩咖啡","desc":"冲刺起步后 2 秒内暴击率 +35 个百分点。","val":1,"level":2,"shape":9,"alias":"烈酒","rule":{"when":"属性","affects":"全部伤害","types":["斩击","飞行物","特殊攻击"]},"brief":"冲刺后 2 秒暴击率 +35%"},{"stat":"snap","id":127,"name":"快速拨弦","desc":"冲刺结束时重置普攻冷却，下次普攻伤害翻倍。","val":1,"level":2,"shape":0,"alias":"弹簧刀","rule":{"when":"冲刺结束","affects":"普攻伤害","types":["普通攻击"]},"brief":"冲刺结束重置普攻，下次伤害翻倍"},{"stat":"cat","id":128,"name":"猫眼追光","desc":"暴击后从目标身后射出 3 枚穿透光刺，冷却 0.5 秒。","val":1,"level":2,"shape":3,"alias":"猫眼","rule":{"when":"暴击","affects":"飞行物","types":["飞行物"]},"brief":"暴击后射出 3 枚穿透光刺"},{"stat":"gate","id":129,"name":"降噪门","desc":"每 3 秒展开 1 秒屏障。消除的敌弹变成追踪音符，最多 6 枚。","val":1,"level":2,"shape":26,"alias":"守夜面具 守夜人","rule":{"when":"定时","affects":"消弹反击","types":["飞行物"]},"brief":"每 3 秒屏障，消弹转为追踪音符"},{"stat":"rain","id":130,"name":"星落舞台","desc":"每次普攻锁定附近最多 4 个目标，短暂延迟后在各自脚下爆炸。","val":1,"level":3,"shape":51,"alias":"天剑雨","rule":{"when":"普攻","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"普攻锁定 4 个目标延迟爆炸"},{"stat":"poles","id":131,"name":"双臂灯架","desc":"每次普攻生成两道旋转光臂，持续斩击沿途敌人。","val":1,"level":3,"shape":49,"alias":"两极","rule":{"when":"普攻","affects":"斩击","types":["普通攻击","斩击"]},"brief":"每次普攻生成 2 道旋转光臂"},{"stat":"harp","id":132,"name":"祥子的和弦","desc":"每次普攻弹出 4 枚自动追踪敌人的音符。","val":1,"level":3,"shape":52,"alias":"猎魂琴","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"每次普攻弹出 4 枚追踪音符"},{"stat":"quake","id":133,"name":"立希的强拍","desc":"每次普攻沿前方连续引爆四处地面，每处造成 118% 伤害。","val":1,"level":3,"shape":7,"alias":"地脉锤","rule":{"when":"普攻","affects":"特殊攻击","types":["普通攻击","特殊攻击"]},"brief":"每次普攻沿前方引爆 4 处"},{"stat":"crossfire","id":134,"name":"十字追光","desc":"每次普攻在最近敌人的位置向四个方向发射穿透星芒。","val":1,"level":3,"shape":10,"alias":"十字星","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"在最近敌人处四向发射穿透星芒"},{"stat":"butterfly","id":135,"name":"假面蝶舞","desc":"每次普攻放出 4 枚穿透蝶刃，沿弧线飞行。","val":1,"level":3,"shape":28,"alias":"冥蝶","rule":{"when":"普攻","affects":"飞行物","types":["普通攻击","飞行物"]},"brief":"每次普攻放出 4 枚穿透蝶刃"},{"stat":"rewind","id":136,"name":"倒带重演","desc":"每次普攻后再以 150% 威力普攻一次。独立计数并触发道具，每次只重演一次。","val":1,"level":3,"shape":53,"alias":"逆时针","rule":{"when":"普通攻击","affects":"额外普通攻击","types":["普通攻击","斩击","飞行物"]},"brief":"每次普攻后再重演一次（150%）"},{"stat":"beatGain","id":137,"name":"节拍校准","desc":"普通攻击直接伤害 +30%。附带的音波、爆炸等不获得这项加成。","val":0.3,"level":2,"shape":54,"alias":"","rule":{"when":"强化","affects":"普通攻击","types":["普通攻击"]},"brief":"普攻直接伤害 +30%"},{"stat":"cutGain","id":138,"name":"锋利拨片","desc":"斩击伤害 +18%，包括琴身、鼓棒、剪切线和旋转光臂。","val":0.18,"level":2,"shape":55,"alias":"","rule":{"when":"强化","affects":"斩击","types":["斩击"]},"brief":"斩击伤害 +18%"},{"stat":"shotGain","id":139,"name":"远场扩声","desc":"飞行物伤害 +25%，包括投石、音符、黄瓜和道具弹丸。","val":0.25,"level":2,"shape":56,"alias":"","rule":{"when":"强化","affects":"飞行物","types":["飞行物"]},"brief":"飞行物伤害 +25%"},{"stat":"stageGain","id":140,"name":"特效控台","desc":"特殊攻击伤害 +40%，包括碎石溅射、雷电和爆炸，不影响固定元素伤害。","val":0.4,"level":2,"shape":57,"alias":"","rule":{"when":"强化","affects":"特殊攻击","types":["特殊攻击"]},"brief":"特殊攻击伤害 +40%"},{"stat":"fundamentals","id":141,"name":"回归基本功","desc":"仅在本局没拿过Ⅲ、Ⅳ级道具时出现。已有和新获得的Ⅰ、Ⅱ级道具效果 ×3，此后只出Ⅰ、Ⅱ级。","val":1,"level":4,"shape":58,"alias":"","rule":{"when":"升级","affects":"强化低阶道具","types":[]},"brief":"Ⅰ、Ⅱ级效果 ×3，此后只出Ⅰ、Ⅱ级"},{"stat":"training","id":142,"name":"锻体","desc":"此后升级改为选择永久属性，不再获得道具。首领奖励从吸血（每 100 伤害回复 1.5～4.5 点）、减伤（4.5～12 点）和冲刺冷却减少（0.75～1.5 秒）中抽取。","val":1,"level":4,"shape":59,"alias":"","rule":{"when":"升级","affects":"锻体","types":[]},"brief":"升级和首领奖励改为选择永久属性"},{"stat":"damocles","id":143,"name":"达摩克里斯之剑","desc":"此后每次升级连续选择两次。每次实际扣血有 3% 概率被处决，只有春秋蝉可以救回。","val":1,"level":4,"shape":60,"alias":"","rule":{"when":"双重奖励","affects":"致命风险","types":[]},"brief":"每次升级选两次；扣血有 3% 概率即死，仅春秋蝉能救回"},{"stat":"panda","id":144,"name":"熊猫","desc":"每 20 秒无敌 4 秒，巨熊猫砸落在脚下，对半径 160 内的敌人造成 40 倍伤害。","val":1,"level":4,"shape":61,"alias":"","rule":{"when":"无敌","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每 20 秒无敌 4 秒并砸落（40 倍）"},{"stat":"cicada","id":145,"name":"春秋蝉","desc":"死亡时消耗一只春秋蝉，带着其余全部道具满血回到本局第一关。等级、计时、进化和乐章阶段重置。普通致命伤优先消耗安可券。达摩克里斯之剑处决时，只有春秋蝉能让你重开。","val":1,"level":4,"shape":62,"alias":"","rule":{"when":"死亡","affects":"携带道具重开","types":[]},"brief":"死亡时消耗自身，携其余道具从第一关满血重开，可救回达摩剑处决"},{"stat":"infinity","id":146,"name":"无下限","desc":"半径 130 内，敌人和敌弹越近越慢，最高减速 99%。首领也受影响。每 30 秒清除半径 130 内的敌弹和普通敌人。","val":1,"level":4,"shape":63,"alias":"","rule":{"when":"近身","affects":"减速","types":[]},"brief":"近身减速最高 99%，每 30 秒清场"},{"stat":"metamorph","id":147,"name":"自由残缺变","desc":"每 30 秒随机变身 10 秒。蓝豹停攻无敌，清除半径 90 内非首领。雷鸟移速 240%，禁冲刺。绿鱼无法通过其他方式回血，每秒回复 10 点生命。","val":1,"level":4,"shape":64,"alias":"","rule":{"when":"定时","affects":"变身","types":[]},"brief":"每 30 秒随机变身 10 秒"},{"stat":"cChord","id":148,"name":"C 和弦","desc":"可升级。初始伤害、攻击半径、攻速各 −10%，每升一级各增加 20 个百分点。领取后完成以下任务，每项升一级，顺序不限。① 达成 2499 连杀　② 击败 1 名首领　③ 存活 4 分钟。满级三项各 +50%，每达成 100 的整数倍连杀回复 8 点生命。","val":1,"level":1,"shape":65,"alias":"C和弦 c和弦","rule":{"when":"成长","affects":"可升级","types":["普通攻击","斩击","飞行物","特殊攻击"]},"brief":"可升级"},{"stat":"haneShoes","id":149,"name":"羽丘跑鞋","desc":"移动速度 +30%。","val":0.3,"level":1,"shape":66,"alias":"","rule":{"when":"属性","affects":"移动速度","types":[]},"brief":"移速 +30%"},{"stat":"anonTablet","id":150,"name":"爱音的平板","desc":"每 10 秒随机获得一种可临时生效的道具效果，持续 10 秒。优先抽取未持有道具，不占背包，不计入乐章。","val":1,"level":1,"shape":67,"alias":"","rule":{"when":"定时","affects":"随机道具","types":["普通攻击","斩击","飞行物","特殊攻击"]},"brief":"每 10 秒随机获得一种道具效果，持续 10 秒"},{"stat":"soyoTea","id":151,"name":"素世的红茶","desc":"每 30 秒画面轻微扭曲，所有怪物和首领沉睡 5 秒，停止移动和攻击，敌弹暂停。","val":1,"level":2,"shape":68,"alias":"","rule":{"when":"定时","affects":"沉睡","types":[]},"brief":"每 30 秒让所有敌人沉睡 5 秒"},{"stat":"sakikoSocks","id":152,"name":"祥子的袜子","desc":"每 30 秒丢出一双袜子，吸引所有敌人。5 秒后爆炸，造成 5 倍范围伤害并施加 5 层中毒。","val":1,"level":2,"shape":69,"alias":"","rule":{"when":"定时","affects":"特殊攻击","types":["特殊攻击"]},"brief":"每 30 秒诱敌 5 秒，爆炸造成 5 倍伤害并叠 5 层毒"},{"stat":"webMask","id":153,"name":"mj面具","desc":"冲刺时先射出蛛丝，再将自己拉到落点，禁锢落点周围的敌人 2 秒。被禁锢的敌人无法移动或造成碰撞伤害。保留冲刺次数与联动。","level":3,"val":1,"shape":70,"alias":"蜘蛛侠面具","rule":{"when":"冲刺","affects":"蛛丝牵引","types":[]},"brief":"蛛丝牵引至落点，禁锢周围敌人 2 秒，期间敌人无法造成碰撞伤害"},{"stat":"nyamuRamen","id":154,"name":"喵梦的拉面","desc":"每 30 秒在附近掉落一碗超辣拉面。拾取后满脸通红，普攻附带火焰特效，持续 10 秒。再次拾取刷新持续时间。","brief":"每 30 秒掉落超辣拉面，拾取后脸红、普攻带火焰特效 10 秒","level":2,"val":1,"shape":71,"alias":"超辣拉面","rule":{"when":"拾取","affects":"普攻特效","types":["普通攻击"]}},{"stat":"studioKey","id":155,"name":"练习室钥匙","desc":"命中满血敌人时，本次伤害提高 35%。","brief":"满血目标首击伤害 +35%","val":1,"level":1,"shape":72,"alias":"","rule":{"when":"命中","affects":"伤害","types":[]}},{"stat":"melonBread","id":156,"name":"课间菠萝包","desc":"击败精英或首领时，回复 12 点生命，并吸引场上所有晶石。4 分钟后血月期间回复减半。","brief":"击败精英或首领，回血 12 并吸引晶石","val":1,"level":1,"shape":73,"alias":"","rule":{"when":"击杀","affects":"回复生命","types":[]}},{"stat":"schoolPlane","id":157,"name":"羽丘纸飞机","desc":"冲刺结束时，朝附近最多 3 名不同敌人各放飞一架追踪纸飞机，每架造成 1.3 倍伤害。","brief":"冲刺落点放飞 3 架追踪纸飞机","val":1,"level":2,"shape":74,"alias":"","rule":{"when":"冲刺","affects":"飞行物","types":["飞行物"]}},{"stat":"duetVinyl","id":158,"name":"双面黑胶","desc":"每 6 次普攻向前后各掷出一张穿透黑胶。飞出和回程可各造成一次 1.4 倍伤害。","brief":"每 6 次普攻掷出两张回旋黑胶","val":1,"level":2,"shape":75,"alias":"","rule":{"when":"普攻","affects":"飞行物","types":["飞行物"]}},{"stat":"mutePedal","id":159,"name":"静音踏板","desc":"身边 68 像素内出现至少 3 枚敌弹时，将其中最多 8 枚转为追踪音符，每枚造成 1 倍伤害。冷却 7 秒。","brief":"近身弹幕转为追踪音符，冷却 7 秒","val":1,"level":2,"shape":76,"alias":"","rule":{"when":"弹幕","affects":"飞行物","types":["飞行物"]}},{"stat":"starAtlas","id":160,"name":"天文部星图","desc":"每 5 秒从最近的敌人开始，将周围最多 6 名敌人连成星座。每个星点受到 3 倍伤害，星线穿过的其他敌人受到 1.5 倍伤害。每轮每个敌人只结算一次。","brief":"每 5 秒连结 6 颗星点，星线穿透敌群","val":1,"level":3,"shape":77,"alias":"","rule":{"when":"定时","affects":"特殊攻击","types":["特殊攻击"]}},{"stat":"journey","id":161,"name":"始于足下","desc":"从获得时起累计本局移动距离，包含冲刺。每个里程奖励领取一次。","brief":"累计移动领七档奖励。1,000 码全属性 +10%，继续前进可获得道具、首领奖励与乐章。","level":4,"val":1,"shape":78,"alias":"千里之行","achievement":"firstClear","rule":{"when":"移动","affects":"里程奖励","types":[]}},{"stat":"parfait","id":1000,"name":"抹茶巴菲","level":2,"val":1,"desc":"生命上限 +50，回复 30 点生命。首次选取解锁乐奈。","brief":"生命上限 +50，回复 30，解锁乐奈","rule":{"when":"获得","affects":"回复生命","types":[]}},{"stat":"milletDream","id":162,"name":"黄粱一梦","desc":"每 60 秒从五件Ⅱ级及以上道具中选一件，临时生效 60 秒。刷新时上一轮道具失效。","brief":"每 60 秒从五件Ⅱ级及以上道具中选一件，临时生效 60 秒。刷新时上一轮道具失效。","level":4,"val":1,"shape":79,"achievement":"extremeClear","rule":{"when":"每分钟","affects":"道具奖励","types":[]}},{"stat":"awakening","id":163,"name":"大梦初醒","desc":"获得时，从全部已解锁且符合乐章限制的其他道具中任选一件。","brief":"获得时，从全部已解锁且符合乐章限制的其他道具中任选一件。","level":4,"val":1,"shape":80,"achievement":"theatreClear","rule":{"when":"获得","affects":"道具奖励","types":[]}},{"stat":"pokerChip","id":164,"name":"赌博筹码","desc":"每次奖励可梭哈一次。60% 概率选择两次，40% 概率失去本次奖励。","brief":"每次奖励可梭哈一次。60% 概率选择两次，40% 概率失去本次奖励。","level":4,"val":1,"shape":81,"achievement":"gambler","rule":{"when":"选择奖励","affects":"道具奖励","types":[]}},{"stat":"stardustCase","id":165,"name":"星屑标本盒","level":4,"shape":82,"val":1,"finale":"tomori","desc":"星雨手记的每颗巨石改为坠星，沿用坠星的伤害和范围。六件强化后，每次坠星都落下两颗。","brief":"星雨手记的巨石变为坠星。六件强化后，每次坠星落下两颗。","rule":{"when":"星雨手记","affects":"坠星","types":["特殊攻击"]}},{"stat":"rosePick","id":166,"name":"粉色签名拨片","level":4,"shape":83,"val":1,"finale":"anon","desc":"樱色追斩的斩击半径翻倍，伤害提高 50%。单次追斩也能命中周围的敌人。","brief":"樱色追斩半径翻倍、伤害 +50%，单次追斩也造成范围伤害。","rule":{"when":"樱色追斩","affects":"乐章斩击","types":["斩击"]}},{"stat":"strayBell","id":167,"name":"野猫的铃铛","level":4,"shape":84,"val":1,"finale":"rana","desc":"冲刺距离额外增加 50%，薄荷飞扑追加的冲刺伤害翻倍。冲刺结束时，每命中一名不同的敌人回复 1 点生命。","brief":"冲刺距离 +50%，薄荷飞扑追加伤害翻倍。落地时每命中一名敌人回血 1。","rule":{"when":"薄荷飞扑","affects":"冲刺与回复","types":["特殊攻击"]}},{"stat":"reunionRibbon","id":168,"name":"系不散的丝带","level":4,"shape":85,"val":1,"finale":"soyo","desc":"白线裁奏的索敌距离、刀光长度和宽度翻倍，每刀伤害提高 50%。","brief":"白线裁奏索敌距离、斩击长宽翻倍，伤害 +50%。","rule":{"when":"白线裁奏","affects":"乐章斩击","types":["斩击"]}},{"stat":"downbeatClock","id":169,"name":"绝对节拍器","level":4,"shape":86,"val":1,"finale":"taki","desc":"每 4 次普攻敲出重拍，清除半径 120 内的敌弹并造成 3 倍范围伤害。每清除一枚再加 0.5 倍，最高 8 倍。","brief":"每 4 次普攻清除附近敌弹，重拍造成 3～8 倍范围伤害。","rule":{"when":"第四拍","affects":"特殊攻击","types":["特殊攻击"]}},{"stat":"twinMonitors","id":170,"name":"双子星耳返","level":4,"shape":87,"val":1,"finale":"uika","desc":"星间炼成可以额外用一件Ⅰ级和一件Ⅱ级道具合成一件随机Ⅲ级道具。原有同品质合成仍可使用。","brief":"星间炼成新增合成方式，Ⅰ级 + Ⅱ级 → 随机Ⅲ级。","rule":{"when":"星间炼成","affects":"混合合成","types":[]}},{"stat":"cucumberVine","id":171,"name":"睦的黄瓜苗","level":4,"shape":88,"val":1,"finale":"mutsumi","desc":"所有己方黄瓜的尺寸和伤害提高 50%，包括黄瓜狂想的四件横扫与六件投掷、黄瓜暴雨和睦的大黄瓜。","brief":"所有己方黄瓜尺寸和伤害 +50%，包括四件横扫。","rule":{"when":"黄瓜狂想","affects":"黄瓜横扫与投掷","types":["斩击","飞行物","特殊攻击"]}},{"stat":"prismContract","id":172,"name":"四色委托函","level":4,"shape":89,"val":1,"finale":"umiri","desc":"每用雷电、火焰、中毒或碎冰伤害击杀 3 名敌人，回复 1 点生命。仅计算元素伤害造成的最后一击。","brief":"每用元素伤害击杀 3 名敌人，回复 1 点生命。","rule":{"when":"四色共鸣","affects":"元素击杀回复","types":[]}},{"stat":"millionPlaque","id":173,"name":"百万粉丝奖牌","level":4,"shape":90,"val":1,"finale":"nyamu","desc":"零食直播每次掉落零食时，有 20% 概率改为超级零食。拾取超级零食一次增加 3 层巨大化。","brief":"零食直播有 20% 概率掉落超级零食，拾取后巨大化 +3 层。","rule":{"when":"零食直播","affects":"超级零食","types":[]}},{"stat":"blackCard","id":174,"name":"祥子的黑金卡","level":4,"shape":91,"val":1,"finale":"sakiko","desc":"午夜巡演和迈巴赫巡演每次召唤的迈巴赫数量翻倍，普通版和加长版均生效。","brief":"乐章和进化召唤的迈巴赫数量翻倍，包含加长版。","rule":{"when":"午夜巡演","affects":"双车出击","types":["特殊攻击","飞行物"]}},{"stat":"wildCard","id":175,"name":"万能牌","alias":"十人十色","desc":"持有时取消三套乐章上限，所有乐章计数 +2。同名不叠加，奏响与强化仍需正常领取。","brief":"取消三套乐章上限，所有乐章各 +2 件。同名不叠加。","level":4,"val":1,"shape":92,"achievement":"tenColors","rule":{"when":"持有","affects":"全部乐章","types":[]}}];
 function describeAttack(it) {
   const r=it.rule;
 
@@ -6121,10 +6327,51 @@ const colors = ['', '#92f0ce', '#ba9aff', '#ffd069', '#ff87b1'],
 const gearArt=new Map();
 function itemIcon(it){
  if(!gearArt.has(it.stat))gearArt.set(it.stat,paintGear(it.stat));
- const canvas=surface(20,20);
+ const sprite=gearArt.get(it.stat),canvas=surface(sprite.width,sprite.height);
+ if(it.stat==='webMask')canvas.style.imageRendering='auto';
  canvas.className='item';canvas.dataset.stat=it.stat;canvas.title=it.name;
- canvas.getContext('2d').drawImage(gearArt.get(it.stat),0,0);
+ canvas.getContext('2d').drawImage(sprite,0,0);
  return canvas;
+}
+// 以参考图的 380 坐标描出左半边蛛网，再镜像。单独保留细纹所需的像素格。
+function paintMJMask(){
+ const n=112,c=surface(n,n),ctx=c.getContext('2d');
+ ctx.scale(n/380,n/380);
+ const face=new Path2D('M190 4 C108 4 57 65 60 161 C62 269 119 376 190 376 C261 376 318 269 320 161 C323 65 272 4 190 4Z');
+ ctx.fillStyle='#eb060b';ctx.fill(face);
+ ctx.strokeStyle='#08050a';ctx.lineWidth=12;ctx.stroke(face);
+ ctx.clip(face);
+ // 每条放射线单独起笔，眼间留红。横弧只落在两条射线之间。
+ const rays=new Path2D('M186 233 L145 5 M177 225 L80 52 M146 178 L58 110 '+
+   'M186 258 L147 375 M174 263 L104 321 M141 271 L78 293');
+ const arcs=new Path2D(
+   'M190 18 Q170 19 152 10 M138 13 Q114 44 88 50 '+
+   'M190 71 Q173 72 161 62 M148 65 Q134 94 109 91 M94 90 Q84 104 76 109 '+
+   'M190 125 Q177 126 171 119 M159 122 Q148 142 136 140 M120 135 Q114 141 108 140 '+
+   'M190 174 Q183 175 179 170 M167 171 Q161 184 154 183 '+
+   'M190 207 L186 206 M190 310 Q180 308 173 313 M159 312 Q154 298 141 297 '+
+   'M190 354 Q174 352 161 360 M141 353 Q130 327 112 322');
+ const rim=new Path2D('M78 123 Q116 190 177 244 Q137 283 95 254 Q49 213 78 123Z');
+ const lens=new Path2D('M81 158 Q113 206 162 244 Q124 263 99 236 Q74 210 81 158Z');
+ for(let side=0;side<2;side++){
+  ctx.lineWidth=4.5;ctx.stroke(rays);
+  ctx.strokeStyle='#23050a';ctx.lineWidth=4.4;ctx.stroke(arcs);
+  ctx.strokeStyle='#08050a';
+  ctx.fillStyle='#08050a';ctx.fill(rim);
+  ctx.fillStyle='#fff';ctx.fill(lens);
+  ctx.translate(380,0);ctx.scale(-1,1);
+ }
+ // 固定三色像素调色板，避免图鉴放大后边缘模糊。
+ const image=ctx.getImageData(0,0,n,n),data=image.data;
+ for(let i=0;i<data.length;i+=4){
+  const white=data[i+1]>125,red=data[i]>134;
+  data[i]=white?255:red?231:8;
+  data[i+1]=white?255:5;
+  data[i+2]=white?255:11;
+  data[i+3]=data[i+3]>127?255:0;
+ }
+ ctx.putImageData(image,0,0);
+ return c;
 }
 function paintGear(id){
  const K='#1a142b',D='#504467',S='#a5aacd',W='#fffaf1',C='#ffe4ad',Y='#ffd45e',O='#ff874a',
@@ -6343,7 +6590,7 @@ case 'cChord':
    r('#e0e8fb',x+3,14,2,2);r('#ffffff',x-1,12,3);
   }
   gl(9,2,C,1);break;
- case 'webMask':p(D,1,6,5,4,10,7,15,4,18,6,16,13,10,16,3,13);l(T,2,6,10,9,17,6);l(B,3,10,10,12,16,10);l(A,10,7,10,15);l(V,4,12,10,9,15,12);o(K,6,9,2,1);o(K,14,9,2,1);gl(10,5,W,2);break;
+ case 'webMask':return paintMJMask();
  case 'nyamuRamen':l(C,11,8,16,1);l(O,14,8,18,2);p(R,1,9,18,9,15,15,12,16,7,16,4,15);b(D,7,16,6,2);r(P,4,12,11,2);r(W,8,12,3,2);o(W,9,9,8,2);o(O,9,9,7,1);l(Y,5,9,7,7,9,9,11,7,13,9);r(G,12,8,2,1);o(R,5,8,1);l(W,4,6,3,4,5,2);l(C,9,5,8,3,9,1);break;
  case 'nyamuSnack':b(G,3,5,14,11);r(C,4,6,11,8);r(H,5,8,9,3);o(G,13,9,1);r(W,6,8,5);r(G,5,12,7);r(T,4,15,11,2);gl(15,4,Y);break;
  case 'ribbon':p(R,2,3,9,7,17,3,18,12,10,10,2,12);p(P,3,5,9,9,4,8);p(P,16,5,10,9,16,8);p(R,8,8,3,17,6,16,8,18,10,12,13,18,14,15,17,16,11,8);b(P,8,7,5,5);break;
@@ -8277,8 +8524,8 @@ const achievements=[
   {id:'extremeClear',group:'巡演历程',name:'绝境逢生',condition:'首次通关绝境模式',done:()=>clearedModes>=4},
   {id:'theatreClear',group:'巡演历程',name:'终幕之后',condition:'首次通关第四关',done:()=>specialClears.has('theatreClear')},
   {id:'tenColors',group:'巡演历程',name:'十人十色',
-   get condition(){return '解锁全部成员的初奏乐章（'+members.filter(m=>scoreUnlocked(m.id,1)).length+' / '+members.length+'）'},
-   done:()=>members.every(m=>scoreUnlocked(m.id,1))},
+   get condition(){return '解锁全部成员的初奏乐章（'+members.filter(m=>scoreUnlocked(m.id)).length+' / '+members.length+'）'},
+   done:()=>members.every(m=>scoreUnlocked(m.id))},
   {id:'gambler',group:'巡演历程',name:'赌神',hidden:true,condition:'祥子二进化后 ALL IN 获得大奖',done:()=>specialClears.has('gambler')}
 ];
 function earnSpecial(id){
@@ -8290,7 +8537,7 @@ function earnSpecial(id){
 // 终章奖励沿用逐成员通关记录，新旧档均以同一判定开放。
 const finaleGear=Object.fromEntries(items.filter(it=>it.finale).map(it=>[it.finale,it]));
 function itemUnlocked(it){
-  if(it.finale)return scoreUnlocked(it.finale,2);
+  if(it.finale)return finaleUnlocked(it.finale);
   return !it.achievement||achievements.some(a=>a.id===it.achievement&&a.done());
 }
 function syncAchievements(){
@@ -8305,8 +8552,11 @@ function syncAchievements(){
 function scoreAchievementName(id,tier){
   return cast[id].short+' · '+(tier===1?'初奏':'终章');
 }
-function scoreUnlocked(id,tier){
-  return unlocked.has(id)&&(tier===1||memberClears.has(id));
+function scoreUnlocked(id){
+  return unlocked.has(id);
+}
+function finaleUnlocked(id){
+  return scoreUnlocked(id)&&memberClears.has(id);
 }
 
 const {milestones:journeySteps}=gearParams.journey;
@@ -9392,7 +9642,7 @@ function nextScoreTier(id) {
   const s = p.scores[id];
   if (!s || s.tier === 2) return 0;
   const tier=s.tier+1;
-  return scoreUnlocked(id,tier)&&scoreCount(id)>=(tier===1?4:6)?tier:0;
+  return scoreUnlocked(id)&&scoreCount(id)>=(tier===1?4:6)?tier:0;
 }
 function pendingScores() {
   return Object.keys(p.scores).filter(nextScoreTier);
@@ -9445,18 +9695,18 @@ function scoreGuide(id,live) {
   if (live) {
     const pending=nextScoreTier(id);
     const phase=pending ? (movement(id) ? '可立即强化' : '下次升级可奏响') :
-      movement(id)===2?'终章':movement(id)?'已奏响':!scoreUnlocked(id,1)?'未解锁':'收集中';
+      movement(id)===2?'已强化':movement(id)?'已奏响':!scoreUnlocked(id)?'未解锁':'收集中';
     status='　'+(p.scores[id]?.gift?giftLabel(id)+' · ':'')+scoreCount(id)+' 件 · '+phase;
   }
   return '<details class="scoreEntry"><summary style="color:'+c+'">'+scoreImage(id)+scoreName(id)+' · '+name+status+'</summary>'+
-    '<div><b>四件'+(scoreUnlocked(id,1)||live&&movement(id)?'':' · 解锁'+cast[id].short+'后开启')+'</b> '+four+
-    '<br><b>六件'+(scoreUnlocked(id,2)||live&&movement(id)===2?'':' · 用'+cast[id].short+'通关后开启')+'</b> '+six+bonus+'</div>'+
+    '<div><b>四件'+(scoreUnlocked(id)||live&&movement(id)?'':' · 解锁'+cast[id].short+'后开启')+'</b> '+four+
+    '<br><b>六件'+(scoreUnlocked(id)||live&&movement(id)===2?'':' · 解锁'+cast[id].short+'后开启')+'</b> '+six+bonus+'<br>'+partDescription(id)+'</div>'+
     (live&&p.wildCard?'<span class="gold">◆ 万能牌 +'+gearParams.wildCard.count+'</span>':'')+
     keys.map(k=>'<span style="color:'+(have?.has(k)?c:'#c8bdd8')+'">'+(have?.has(k)?'◆ ':'')+byStat(k).name+(k===finaleGear[id].stat?' ×2':'')+'</span>').join('')+'</details>';
 }
 function scoreList(live) {
   const ids=live&&!p.wildCard?Object.keys(p.scores):Object.keys(movements);
-  const rules='解锁成员后可在升级时选取四件乐章。用该成员通关巡演后，可在战斗中点击六件强化。始于足下和剧院赠礼可直接奏响。共享道具两套各计一次。通常最多三套，持有万能牌时不限套数，全部乐章各加两件。换出道具保留已占名额与已奏响效果，同名不重复计数。终章解锁的Ⅳ级道具为对应乐章计两件。';
+  const rules='解锁成员后，集齐四件可在升级时奏响，集齐六件可在战斗中点击强化。用该成员通关巡演可解锁对应Ⅳ级道具。始于足下和剧院赠礼可直接奏响。共享道具两套各计一次。通常最多三套，持有万能牌时不限套数，全部乐章各加两件。换出道具保留已占名额与已奏响效果，同名不重复计数。终章解锁的Ⅳ级道具为对应乐章计两件。';
   const content=ids.map(id=>scoreGuide(id,live)).join('');
   if(!live)return '<details class="scoreList"><summary>乐章套装 · 十套</summary>'+rules+content+'</details>';
   const badges=ids.map(id=>'<span title="'+scoreName(id)+'">'+scoreImage(id)+(p.scores[id]?.gift&&!p.wildCard?'✦':scoreCount(id))+'</span>').join('');
@@ -9470,7 +9720,7 @@ function scoreTag(it) {
   const ids=scoreIds(it);
   return ids.map(id=>{
     const s=p.scores[id],n=scoreCount(id),added=!s?.keys.has(it.stat),next=n+(it.finale===id?2:1);
-    const ready=added&&(n<6&&next>=6&&movement(id)<2&&scoreUnlocked(id,2)||n<4&&next>=4&&!movement(id)&&scoreUnlocked(id,1));
+    const ready=added&&scoreUnlocked(id)&&(n<6&&next>=6&&movement(id)<2||n<4&&next>=4&&!movement(id));
     const label=ids.length>1?cast[id].short:scoreName(id);
     return '<span style="color:'+scoreArt[id].color+'">'+label+' '+n+(added?'→'+next:' 重复')+(ready?' ◆':'')+'</span>';
   }).join(' / ');
@@ -13386,7 +13636,7 @@ function relics(dt, dist, elapsed=dt) {
         let dx = f.x - e.x,
           dy = f.y - e.y,
           l = hypot(dx, dy);
-        if (f.kind === 'well' && l < 90 && !e.king) {
+        if (f.kind === 'well' && l < 90 && !e.king && !enemyWebbed(e)) {
           let k = min(1, (dt * (e.elite ? 45 : 117)) / max(1, l));
           campusMove(e,dx*k,dy*k,campusRadius(e));
         } else if (f.kind === 'wax' && l < 13 + e.r && !(e.scorch > time)) {
@@ -13427,6 +13677,19 @@ function stepParfait(){
   while(p.parfaitGhosts.length&&p.parfaitGhosts[0].at<=time+1e-7){
     const f=p.parfaitGhosts.shift();
     blast(f.x,f.y,gearParams.parfait.radius,gearParams.parfait.damage,'#95ffbf');
+  }
+}
+
+// 只在蛛丝牵引完成时结算一次。场景障碍和剧院边界可能使实际落点提前。
+function landWeb(){
+  const {radius,duration}=gearParams.webMask;
+  p.webPull=null;
+  ring(p.x,p.y,radius,'#ccfaff',.19);
+  effect('silkBurst',.31,{x:p.x,y:p.y,r:radius});
+  for(const e of en){
+    if(e.hp<=0||e.sealed||bossArmored(e)||hypot(e.x-p.x,e.y-p.y)>radius+e.r)continue;
+    e.webUntil=time+duration;
+    e.kx=e.ky=0;
   }
 }
 
@@ -13516,7 +13779,7 @@ function move(dt, elapsed = dt) {
       const pull=u*u*(3-2*u);
       campusMove(p,web.startX+(web.x-web.startX)*pull-p.x,web.startY+(web.y-web.startY)*pull-p.y);
       p.dash=max(0,cfg.cast+cfg.pull-web.age);
-      if(!p.dash){ring(web.x,web.y,23,'#ccfaff',.19);p.webPull=null}
+      if(p.dash<=1e-7){p.dash=0;landWeb()}
     }else{
       campusMove(p,p.vector.x*v,p.vector.y*v);
       p.dash -= dt;
@@ -13740,7 +14003,7 @@ function drawReelShot(s){
 
 // Direct body collisions only. Projectiles, blasts and telegraphed zones use their own hit tests.
 function hostileContact(e){
-  return !hasEvo('pinkMeteor') && hypot(p.x-e.x,p.y-e.y)<e.r+6;
+  return !enemyWebbed(e) && !hasEvo('pinkMeteor') && hypot(p.x-e.x,p.y-e.y)<e.r+6;
 }
 // 以玩家为基准，离开可视区域 64 像素后从对侧边缘回场，避免在边界反复传送。
 function returnToEdge(e){
@@ -13761,12 +14024,13 @@ function returnToEdge(e){
   return true;
 }
 function bossArmored(e){return e.king && time+1e-7<e.armorUntil}
+function enemyWebbed(e){return e.webUntil>time+1e-7&&!bossArmored(e)}
 function enemyFrozen(e){return !bossArmored(e)&&(time<p.iceUntil||e.frozen>time)}
 function enemyAsleep(e){return !bossArmored(e)&&dreaming()}
 function enemyLure(e){return bossArmored(e)?null:p.sockLure}
 function updateBossArmor(e,elapsed){
   if(bossArmored(e)||elapsed<=0)return;
-  if(!enemyFrozen(e)&&!enemyAsleep(e)&&!enemyLure(e))return;
+  if(!enemyFrozen(e)&&!enemyAsleep(e)&&!enemyLure(e)&&!enemyWebbed(e))return;
   // 记录每段实际受控的游戏时间。重叠的控制共用一段，间隙不计入。
   const from=max(time-elapsed,e.bornAt,e.armorUntil||0),cutoff=time-10;
   if(from>=time)return;
@@ -13780,7 +14044,7 @@ function updateBossArmor(e,elapsed){
   if(total<=8+1e-7)return;
   spans.length=0;
   e.armorUntil=time+10;
-  e.frozen=e.frost=0;
+  e.webUntil=e.frozen=e.frost=0;
   ring(e.x,e.y,e.r+14,gold,.32);
   burst(e.x,e.y,gold,10);
 }
@@ -13796,7 +14060,13 @@ function enemies(dt,elapsed=dt) {
         if(Number.isFinite(e[key]))e[key]+=elapsed;
       continue;
     }
-    if(!p.theatre&&(e.king||e.elite)&&returnToEdge(e))continue;
+    // 禁锢只封锁位移和接触伤害，远程攻击仍按原时钟进行。
+    const webbed=enemyWebbed(e);
+    if(webbed){
+      e.kx=e.ky=0;
+      if(e.kind==='rush'||e.kind==='skipDrum')continue;
+    }
+    if(!webbed&&!p.theatre&&(e.king||e.elite)&&returnToEdge(e))continue;
     const lure=enemyLure(e),target=lure||p;
     let x = target.x - e.x,
       y = target.y - e.y,
@@ -13856,6 +14126,7 @@ function enemies(dt,elapsed=dt) {
 bossFight(e,dt,target);
 if(!e.locked&&l<97&&['sakiko','tomori','umiri'].includes(e.artist.id)){a+=l<65?Math.PI:1.57;}
 }
+    if(webbed)continue;
     const charging=e.kind==='rush'&&e.charge>0;
     if (e.kind === 'rush' && !e.elite) {
       if (e.wind > 0) {
@@ -15793,6 +16064,20 @@ function drawEnemy(e) {
     g.save();g.fillStyle='#ffdfa5';g.font='bold 10px monospace';g.textAlign='center';
     g.fillText('zZ',x+5,y-e.r-8+round(2*sin(time*3+e.phase)));g.restore();
   }
+  if(enemyWebbed(e)){
+    const left=e.webUntil-time;
+    g.save();
+    g.globalAlpha=min(1,left*4);
+    g.translate(x,y+round(e.r*.7));
+    g.scale(1,.58);
+    if(!dense||e.king||e.elite)silk(e.r+6,6,1,true);
+    else{
+      line(-e.r,-e.r,e.r,e.r,white,1);
+      line(-e.r,e.r,e.r,-e.r,white,1);
+    }
+    arc(0,0,e.r+6,-TAU/4,TAU*(left/gearParams.webMask.duration-.25),'#a0edff',1.6);
+    g.restore();
+  }
   if (enemyFrozen(e)) arc(x, y, e.r + 2, 0, TAU, aqua, 2);
   if (p.chill && e.frozen>time && (!dense||e.king||e.elite))chillFlake(x,y-e.r-5,3);
   if (e.king) {
@@ -16576,6 +16861,12 @@ function drawEffect(f) {
     t = 1 - f.t / f.d;
   g.globalAlpha = min(1, (1 - t) * 2) * (dense && f.type === 'spark' ? 0.5 : 1);
 
+  if(f.type==='silkBurst'){
+    g.save();
+    g.translate(x,y);
+    silk(r*(1-(1-t)**4),8,min(1,t*4),true);
+    g.restore();
+  }
   if(f.type==='chillWave'){
     const wave=entranceMotion.matches?r:r*(1-(1-t)**4);
     const n=visualLow()||dense?6:12;
@@ -17654,7 +17945,7 @@ function achievementEntries(){
   for(const m of members)for(const tier of [1,2]){
     rows.push({member:m,tier,group:m.band,name:scoreAchievementName(m.id,tier),
       condition:tier===1?m.rule:'用'+m.short+'通关一次巡演',
-      reward:tier===1?'四件奏响':'六件强化',item:tier===2?finaleGear[m.id]:null,done:scoreUnlocked(m.id,tier)});
+      reward:tier===1?'四件奏响 · 六件强化':'Ⅳ级终章道具',item:tier===2?finaleGear[m.id]:null,done:tier===1?scoreUnlocked(m.id):finaleUnlocked(m.id)});
   }
   return rows;
 }
@@ -17712,7 +18003,7 @@ function openAchievements(button,rows,count){
       if(current&&current!==name)continue;
       const matches=entries.filter(a=>(!filter.value||a.done===(filter.value==='done'))&&
         (!q||[a.name,a.group,a.condition,a.reward,a.item?.name,a.member?.name,a.member&&movements[a.member.id][1],
-          a.tier&&(a.tier===1?'四件套':'六件套')]
+          a.tier===1?'四件套 六件套 '+movementParts[a.member.id].name:'']
           .some(text=>text?.toLowerCase().includes(q))));
       if(!matches.length)continue;
       const heading=document.createElement('h2');
@@ -17799,7 +18090,11 @@ function inspectMemberAwards(m,stages,matches){
     const line=document.createElement('article');
     if(a.done)line.className='live';
     line.innerHTML='<div><strong>'+a.name+'</strong><small>'+(a.done?'已达成':'未达成')+'</small></div>'+
-      '<p>'+a.condition+'</p><b>'+a.reward+'</b><p>'+movements[m.id][a.tier+1]+'</p>';
+      '<p>'+a.condition+'</p>';
+    if(a.tier===1){
+      const [,,four,six]=movements[m.id];
+      line.innerHTML+='<b>四件奏响</b><p>'+four+'</p><b>六件强化</b><p>'+six+'</p><p>'+partDescription(m.id)+'</p>';
+    }
     if(a.item){
       const gift=document.createElement('div');
       gift.className='finaleGift';
@@ -18447,7 +18742,7 @@ function manaDamage(e,d){
   if(e.sealed)return 0;
   const t=p.theatre,limit=e.max*.05;
   if(t.act!==3||t.escaped||e.hp-d>limit)return d;
-  e.sealed=true;e.locked=true;e.patterns=[];e.restUntil=0;e.frozen=0;e.volleyAt=time+.6;
+  e.sealed=true;e.locked=true;e.patterns=[];e.restUntil=0;e.webUntil=e.frozen=0;e.volleyAt=time+.6;
   shots=shots.filter(q=>q.mode!=='foe');
   p.x=clamp(p.x,-130,130);p.y=clamp(p.y,4,40);p.webPull=null;
   t.cage={x:p.x,y:p.y,angle:null,bites:0,rushes:0};
@@ -19759,7 +20054,7 @@ function finish(won, quit = false) {
     if(extremeClear&&unlocked.has(id))extremeMembers.add(id);
     if(unlocked.has(id)&&!memberClears.has(id)){
       memberClears.add(id);
-      unlockText+='<br><span class="gold">达成成就「'+scoreAchievementName(id,2)+'」　解锁六件强化与Ⅳ级道具「'+finaleGear[id].name+'」</span>';
+      unlockText+='<br><span class="gold">达成成就「'+scoreAchievementName(id,2)+'」　解锁Ⅳ级道具「'+finaleGear[id].name+'」</span>';
     }
     const earned=syncAchievements();
     saveTour();
