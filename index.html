@@ -9440,8 +9440,9 @@ function inspectItem(it,count=0,focusPartner=null){
   it.dreamLoan?'黄粱一梦 · '+dreamSeconds()+' 秒后失效，不能用于背包交换。':
   it.stat==='cChord'&&p.chordProgress?'Lv.'+p.chordProgress.level+' · 伤害、半径、攻速 '+['','−10%','+10%','+30%','+50%'][p.chordProgress.level]:
   it.stat==='lifeCoin'&&p.spent?'本局已消耗。':p.fundamentals&&it.level<=2?'回归基本功 ×3 已生效。上方为基础效果。':p.orbit&&p.echo&&['orbit','echo'].includes(it.stat)?'已持有环形演台，三拍圆舞曲转为攻速 +18%。':count>1?'以下为单件效果。':'';
+ const award=it.finale?scoreAchievementName(it.finale,2):it.stat==='wildCard'?it.alias:'';
  const status=inBook?'已发现 '+links.length:'已激活 '+live.length;
- dlg.innerHTML='<header><div><small>'+(it===parfait?'限定甜点':tiers[it.level])+'　'+(it.finale?scoreAchievementName(it.finale,2):it.stat==='wildCard'?it.alias:member.short)+'</small><h2 id="gearTitle">'+it.name+qty+'</h2></div><button autofocus aria-label="关闭道具详情">×</button></header>'+
+ dlg.innerHTML='<header><div><small>'+(it===parfait?'限定甜点':tiers[it.level])+(award?'　'+award:'')+'</small><h2 id="gearTitle">'+it.name+qty+'</h2></div><button autofocus aria-label="关闭道具详情">×</button></header>'+
   '<div class="gearBody"><p>'+(it.stat==='journey'?it.desc:info.desc)+'</p>'+(note?'<p class="gearNote">'+note+'</p>':'')+
   (it.stat==='journey'?journeyDetails(inBook?null:p.journeyProgress):'')+
   '<h3>联动效果 <small>'+status+' 组</small></h3></div>'+
@@ -18607,7 +18608,7 @@ function pause(refresh=false) {
     (p.duel?'挑战暂停 · ':'演出暂停 · ')+p.mode.name,
     (p.duel?p.member.name+' VS '+p.targetBoss.name+' · '+schools[p.stage]+'<br>'+solos[opponent].join(' → ')+'<br>':'<b class="pauseName">'+p.member.name+' · '+p.member.weapon+'</b>'+
       (p.theatre?'第四关 · 剧院':schools[p.stage])+'　·　'+fmt(time)+'　·　LV. '+p.lv+
-      (p.theatre?'<details class="stageHelp"><summary>剧院</summary>击败来宾获得乐章。沿同一方向持续靠近牢笼边缘，啃开出口。<br>':
+      (p.theatre?'<details class="stageHelp"><summary>剧院</summary>击败来宾获得乐章。贴住甜甜圈边缘累计啃食 10 秒即可破笼。换方向保留进度，离开边缘暂停。<br>':
       '<details class="stageHelp"><summary>场次与操作说明</summary>包围时沿青色箭头突围，避开红色预警，击破护卫可阻止其施盾。<br>校园专属精英：羽丘的跳拍鼓落地震击，月之森的走音铜管分两拍扇射，花咲川的倒带磁灵发射折返弹。<br>复写谱灵会记下两次位置，错拍指挥会交替封锁平行轨道。<br>敌人出场时确定基础强度。首领和精英离开视野过远，会从屏幕对侧边缘传送回来。<br>每分钟末 12 秒和 11:00 起为血月，4:00 后血月期间击杀与拾取回血减半。<br>' +
       (boss && boss.rank === FINAL ? '终场首领追加：冲刺斩、角色背后袭来的弹幕。<br>' : '') +
       p.rivals.map((m, i) => fmt(commanders[i].at) + ' ' + schools[p.route[i]] + ' · ' + m.short).join('　') +
@@ -18738,6 +18739,7 @@ function theatreResult(won,quit){
   actions(['再来一局',()=>init()],['返回标题',menu]);
   if(won&&!quit&&p.cleared)afterShow(false,true);
 }
+const cageSeconds=10,cageInnerRadius=85,cagePlayerRadius=7;
 function manaDamage(e,d){
   if(e.sealed)return 0;
   const t=p.theatre,limit=e.max*.05;
@@ -18746,7 +18748,7 @@ function manaDamage(e,d){
   shots=shots.filter(q=>q.mode!=='foe');
   p.x=clamp(p.x,-130,130);p.y=clamp(p.y,4,40);p.webPull=null;
   t.cage={x:p.x,y:p.y,angle:null,bites:0,rushes:0};
-  announce('甜甜圈牢笼 · 贴住同一侧啃食',2.4);
+  announce('甜甜圈牢笼 · 贴边累计啃食 10 秒',2.4);
   return max(0,e.hp-limit);
 }
 function stepTheatre(dt){
@@ -18759,16 +18761,17 @@ function stepTheatre(dt){
   }
   const c=t.cage;if(!c)return;
   const dx=p.x-c.x,dy=p.y-c.y,r=hypot(dx,dy),a=atan2(dy,dx);
-  if(r>=83){
-    if(c.angle===null||abs(turn(a,c.angle))>.55){c.angle=a;c.bites=0}
-    c.bites+=dt;
-    if(c.bites>=10){
+  // 以角色边缘接触面包内圈为准。缺口跟随贴边位置，绕圈躲避不丢进度。
+  if(r+cagePlayerRadius+1e-7>=cageInnerRadius){
+    c.angle=a;
+    c.bites=min(cageSeconds,c.bites+dt);
+    if(c.bites+1e-7>=cageSeconds){
       t.cage=null;t.escaped=true;boss.sealed=false;boss.patterns=[];boss.locked=false;
       campusMove(boss,0,0);boss.nextRestAt=time+10;boss.volleyAt=time+.9;boss.specialAt=time+1.5;
       p.x=c.x+126*cos(a);p.y=c.y+126*sin(a);p.inv=max(p.inv,.65);
       burst(p.x,p.y,gold,38);announce('牢笼破碎 · 无敌解除',1.6);return;
     }
-    const edge=86+c.bites*2.6;
+    const edge=cageInnerRadius+1+c.bites*2.6;
     if(r>edge){p.x=c.x+edge*cos(a);p.y=c.y+edge*sin(a)}
   }
 }
@@ -18816,7 +18819,7 @@ function manaAttacks(e,zone,fan,radial){
 function theatreHUD(){
   const t=p.theatre;
   $('school').textContent='剧院 · 第'+t.act+'幕';
-  $('phaseName').textContent=t.cage?'无敌 · 啃食 '+floor(t.cage.bites*10)+'%':t.drop?'拾取甜甜圈 +50':boss?.mana?'真奈':'特邀演出';
+  $('phaseName').textContent=t.cage?'无敌 · 贴边啃食 '+floor(t.cage.bites*100/cageSeconds+1e-7)+'%':t.drop?'拾取甜甜圈 +50':boss?.mana?'真奈':'特邀演出';
   $('progress').firstElementChild.style.width=((t.act-1)*2+(t.drop||!boss?.mana?1:0)+(boss?1-boss.hp/boss.max:0))*20+'%';
 }
 let theatreBackdrop;
@@ -18977,7 +18980,7 @@ function drawTheatreAction(){
   if(!c)return;
   // 连续糖霜与面包外圈，内缘随啃食深度向外退。
   g.save();g.translate(c.x,c.y);
-  for(const [outer,inner,color] of [[124,85,'#6c2940'],[121,87,'#e48a4c'],[118,89,'#ffd17c'],[115,92,'#fe759b'],[112,97,'#ff9fbc']]){
+  for(const [outer,inner,color] of [[124,cageInnerRadius,'#6c2940'],[121,87,'#e48a4c'],[118,89,'#ffd17c'],[115,92,'#fe759b'],[112,97,'#ff9fbc']]){
     g.beginPath();g.arc(0,0,outer,0,TAU);
     for(let j=128;j>=0;j--){
       const a=TAU*j/128,d=c.angle===null?10:abs(turn(a,c.angle));
@@ -18994,7 +18997,7 @@ function drawTheatreAction(){
   }
   g.restore();
   drawShadowRush(boss.patterns.find(z=>z.shadowRush));
-  if(c.angle!==null)arc(c.x,c.y,77,c.angle-.5,c.angle-.5+c.bites/10,'#9effca',4);
+  if(c.angle!==null)arc(c.x,c.y,77,c.angle-.5,c.angle-.5+c.bites/cageSeconds,'#9effca',4);
 }
 
 let manaShade;
