@@ -18739,7 +18739,13 @@ function theatreResult(won,quit){
   actions(['再来一局',()=>init()],['返回标题',menu]);
   if(won&&!quit&&p.cleared)afterShow(false,true);
 }
-const cageSeconds=10,cageInnerRadius=85,cagePlayerRadius=7;
+const cageSeconds=10,cageInnerRadius=85,cageOuterRadius=124,cagePlayerRadius=7;
+// 正中留出可通过的宽度，两侧以弧线过渡。碰撞、面包和糖霜使用同一个切面。
+function biteRadius(c,a){
+  if(c.angle===null)return cageInnerRadius;
+  const d=abs(turn(a,c.angle)),u=clamp((.61-d)/.38,0,1);
+  return cageInnerRadius+(cageOuterRadius-cageInnerRadius)*(c.bites/cageSeconds)*u*u*(3-2*u);
+}
 function manaDamage(e,d){
   if(e.sealed)return 0;
   const t=p.theatre,limit=e.max*.05;
@@ -18753,6 +18759,7 @@ function manaDamage(e,d){
 }
 function stepTheatre(dt){
   const t=p.theatre,q=t.drop;
+  if(t.openCage&&time>=t.openCage.fadeAt)t.openCage=null;
   if(q&&hypot(q.x-p.x,q.y-p.y)<23){
     t.drop=null;heal(50,true);
     const fresh=members.filter(m=>!p.defeated.some(d=>d.id===m.id)&&!t.guests.includes(m.id));
@@ -18762,17 +18769,22 @@ function stepTheatre(dt){
   const c=t.cage;if(!c)return;
   const dx=p.x-c.x,dy=p.y-c.y,r=hypot(dx,dy),a=atan2(dy,dx);
   // 以角色边缘接触面包内圈为准。缺口跟随贴边位置，绕圈躲避不丢进度。
-  if(r+cagePlayerRadius+1e-7>=cageInnerRadius){
+  const wall=biteRadius(c,a)-cagePlayerRadius;
+  if(r+1e-7>=wall){
     c.angle=a;
     c.bites=min(cageSeconds,c.bites+dt);
     if(c.bites+1e-7>=cageSeconds){
+      c.bites=cageSeconds;c.fadeAt=time+.85;t.openCage=c;
       t.cage=null;t.escaped=true;boss.sealed=false;boss.patterns=[];boss.locked=false;
       campusMove(boss,0,0);boss.nextRestAt=time+10;boss.volleyAt=time+.9;boss.specialAt=time+1.5;
-      p.x=c.x+126*cos(a);p.y=c.y+126*sin(a);p.inv=max(p.inv,.65);
+      const exit=cageOuterRadius+cagePlayerRadius;
+      p.x=c.x+exit*cos(a);p.y=c.y+exit*sin(a);campusMove(p,0,0);p.inv=max(p.inv,.65);
       burst(p.x,p.y,gold,38);announce('牢笼破碎 · 无敌解除',1.6);return;
     }
-    const edge=cageInnerRadius+1+c.bites*2.6;
-    if(r>edge){p.x=c.x+edge*cos(a);p.y=c.y+edge*sin(a)}
+    const edge=biteRadius(c,a)-cagePlayerRadius;
+    // 贴住时随切面缓慢向外推进，换边时可自行走近已有缺口。
+    const distance=min(edge,r+(cageOuterRadius-cageInnerRadius)*dt/cageSeconds);
+    p.x=c.x+distance*cos(a);p.y=c.y+distance*sin(a);
   }
 }
 function manaAttacks(e,zone,fan,radial){
@@ -18952,7 +18964,7 @@ function pastry(c,x,y,r){
   c.restore();
 }
 function drawTheatreAction(){
-  const t=p.theatre,c=t.cage,q=t.drop;
+  const t=p.theatre,c=t.cage||t.openCage,q=t.drop;
   if(q){
     const x=p.x+clamp(q.x-p.x,-W/2+22,W/2-22),y=p.y+clamp(q.y-p.y,-H/2+44,H/2-32);
     light(x,y,38,gold,.65);pastry(g,x,y+3*sin(time*4),14);
@@ -18980,22 +18992,24 @@ function drawTheatreAction(){
   if(!c)return;
   // 连续糖霜与面包外圈，内缘随啃食深度向外退。
   g.save();g.translate(c.x,c.y);
-  for(const [outer,inner,color] of [[124,cageInnerRadius,'#6c2940'],[121,87,'#e48a4c'],[118,89,'#ffd17c'],[115,92,'#fe759b'],[112,97,'#ff9fbc']]){
+  if(c.fadeAt)g.globalAlpha*=clamp((c.fadeAt-time)/.55,0,1);
+  for(const [outer,inner,color] of [[cageOuterRadius,cageInnerRadius,'#6c2940'],[121,87,'#e48a4c'],[118,89,'#ffd17c'],[115,92,'#fe759b'],[112,97,'#ff9fbc']]){
     g.beginPath();g.arc(0,0,outer,0,TAU);
     for(let j=128;j>=0;j--){
-      const a=TAU*j/128,d=c.angle===null?10:abs(turn(a,c.angle));
-      const r=min(outer,inner+sin(13*a)*1.5+3.1*c.bites*clamp((.64-d)*6,0,1));
+      const a=TAU*j/128,cut=biteRadius(c,a);
+      const r=min(outer,cut+(inner-cageInnerRadius+1.5*sin(13*a))*(cageOuterRadius-cut)/(cageOuterRadius-cageInnerRadius));
       g.lineTo(r*cos(a),r*sin(a));
     }
     g.closePath();g.fillStyle=color;g.fill('evenodd');
   }
   for(let j=0;j<96;j++){
     const a=j*2.4,r=98+j%14;
-    if(c.angle!==null&&abs(turn(a,c.angle))<.63&&r<96+3.1*c.bites)continue;
+    if(r<biteRadius(c,a)+8)continue;
     g.save();g.translate(r*cos(a),r*sin(a));g.rotate(j*.8);
     box(-2,-1,5,2,[white,'#87ffdf','#ffe08b','#953357'][j%4]);g.restore();
   }
   g.restore();
+  if(c.fadeAt)return;
   drawShadowRush(boss.patterns.find(z=>z.shadowRush));
   if(c.angle!==null)arc(c.x,c.y,77,c.angle-.5,c.angle-.5+c.bites/cageSeconds,'#9effca',4);
 }
